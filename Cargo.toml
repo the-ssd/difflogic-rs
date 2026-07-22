@@ -1,0 +1,12 @@
+[package]
+name = "cpudiff"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hidden_from_enzyme = { path = "hidden_from_enzyme", default-features = false }
+libloading = "0.9.0"
+
+
+[profile.release]
+lto = "fat"
