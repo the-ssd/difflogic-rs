@@ -4,12 +4,12 @@ mod implementation;
 
 use std::process::{Command, Stdio};
 
-use hidden_from_enzyme::shared::*;
+use hidden_from_enzyme::{DFunc, shared::*};
 use libloading::{Library, Symbol};
 
 #[std::autodiff::autodiff_reverse(run_model_derivative_extra_args, Duplicated, /*Duplicated,*/ Const, Active)]
 fn run_model(
-    parameters: &ModelTracked,
+    parameters: &Vec<f32>,
     consts: ModelConsts, //parameters: ModelParameters,
                          //dup: &ModelParametersDuplicated,
                          //inputs: ModelInputs,
@@ -18,15 +18,15 @@ fn run_model(
 }
 
 fn run_model_derivative(
-    parameters: &ModelTracked,
-    derivatives: &mut ModelTracked,
+    parameters: &Vec<f32>,
+    derivatives: &mut Vec<f32>,
     consts: ModelConsts,
 ) -> f32 {
     run_model_derivative_extra_args(parameters, derivatives, consts, 0.0)
 }
 
 fn main() {
-    Command::new("cargo")
+    let status = Command::new("cargo")
         .current_dir(std::fs::canonicalize("hidden_from_enzyme").unwrap())
         .env_remove("RUSTFLAGS")
         .args(&[
@@ -45,11 +45,12 @@ fn main() {
         .status()
         .unwrap();
 
-    let lib = unsafe {
-        Library::new("hidden_from_enzyme/target/release/libhidden_from_enzyme.so").unwrap()
-    };
-    let run: Symbol<fn(fn(&ModelTracked, &mut ModelTracked, ModelConsts) -> f32) -> ()> =
-        unsafe { lib.get("run").unwrap() };
+    if status.success() {
+        let lib = unsafe {
+            Library::new("hidden_from_enzyme/target/release/libhidden_from_enzyme.so").unwrap()
+        };
+        let run: Symbol<fn(DFunc) -> ()> = unsafe { lib.get("run").unwrap() };
 
-    run(run_model_derivative as _);
+        run(run_model_derivative as _);
+    }
 }

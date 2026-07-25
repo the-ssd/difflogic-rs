@@ -4,7 +4,7 @@ mod implementation;
 pub mod shared;
 use shared::*;
 
-type DFunc = fn(&ModelTracked, &mut ModelTracked, ModelConsts) -> f32;
+pub type DFunc = fn(&Vec<f32>, &mut Vec<f32>, ModelConsts) -> f32;
 
 #[unsafe(no_mangle)]
 pub fn run(derivative: DFunc) {

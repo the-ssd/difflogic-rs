@@ -5,26 +5,25 @@ use crate::shared::*;
 use std::{error::Error, time::Instant};
 
 pub fn run(derivative: crate::DFunc) {
-    fn load_parameters(len: usize) -> Result<ModelTracked, Box<dyn Error>> {
-        let params: ModelTracked = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
-        /*if params.len() != len {
+    fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
+        let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
+        if params.len() != TOTAL_MODEL_PARAMS {
             return Err(Box::new(std::io::Error::other("different len")));
-        }*/
+        }
 
         Ok(params)
     }
-    let size = 1190016;
 
-    let mut model_params = load_parameters(size).unwrap_or_else(|_| {
+    let mut parameters = load_parameters().unwrap_or_else(|_| {
         println!("Parameters updated, making new once");
-        let mut params = ModelTracked::new();
-        params.randomize();
+        let mut params = vec![0.0; TOTAL_MODEL_PARAMS];
+        params.fill_with(rand::random);
         params
     });
-    // TODO: Load them
-    let mut token_embeddings: Vec<[f32; FEATURES_PER_TOKEN]> = vec![[0.0; _]; VOCAB_SIZE];
 
-    let mut model_derivatives = ModelTracked::new();
+    /*let mut token_embeddings: Vec<[f32; FEATURES_PER_TOKEN]> = vec![[0.0; _]; VOCAB_SIZE];
+    token_embeddings.fill_with(rand::random);*/
+
     let mut model_consts = ModelConsts::new();
 
     let mut rng = &mut rand::rng();
@@ -34,12 +33,12 @@ pub fn run(derivative: crate::DFunc) {
     let mut running_average = 0.0;
     println!("Starting...");
 
-    let mut velocity = vec![0.0; model_params.test.len()];
-    let mut variance = vec![0.0; model_params.test.len()];
+    let mut velocity = vec![0.0; TOTAL_MODEL_PARAMS];
+    let mut variance = vec![0.0; TOTAL_MODEL_PARAMS];
 
     let beta1: f32 = 0.9;
     let beta2: f32 = 0.999;
-    let alpha = 0.001; // 0.01
+    let alpha = 0.0001; // 0.01
     let epsilon = 1e-8; // 1e-7
     //let epsilon = f64::EPSILON; // 1e-7
 
@@ -58,6 +57,12 @@ pub fn run(derivative: crate::DFunc) {
 
         let mut inputs = [0.0f32; FEATURES_PER_TOKEN * CONTEXT_WINDOW];
 
+        let (token_embeddings, model_parameters) =
+            parameters.split_at_mut(FEATURES_PER_TOKEN * VOCAB_SIZE);
+        let (token_embeddings, _) = token_embeddings.as_chunks_mut::<FEATURES_PER_TOKEN>();
+        let mut model_inputs = vec![0.0; INPUTTED_MODEL_PARAMS];
+        model_inputs[INPUTS..].copy_from_slice(model_parameters);
+
         for i in 0..CONTEXT_WINDOW {
             let index = ids.len() as i32 - i as i32 - 1;
             if index < 0 {
@@ -71,26 +76,50 @@ pub fn run(derivative: crate::DFunc) {
             let start_index = end_index - FEATURES_PER_TOKEN;
             inputs[start_index..end_index].copy_from_slice(token);
         }
+        model_inputs[0..INPUTS].copy_from_slice(&inputs);
 
-        let val = derivative(&model_params, &mut model_derivatives, model_consts);
+        let mut model_derivatives = vec![0.0; model_inputs.len()];
+
+        let val = derivative(&model_inputs, &mut model_derivatives, model_consts.clone());
+        if !model_derivatives[0].is_finite() {
+            panic!("Error");
+        }
+        let (model_inputs, model_derivatives) = model_derivatives.split_at(INPUTS);
+
+        let mut derivatives = vec![0.0; TOTAL_MODEL_PARAMS];
+        derivatives[FEATURES_PER_TOKEN * VOCAB_SIZE..].copy_from_slice(&model_derivatives);
+
+        for i in 0..CONTEXT_WINDOW {
+            let index = ids.len() as i32 - i as i32 - 1;
+            if index < 0 {
+                break;
+            }
+
+            let end_index = CONTEXT_WINDOW * FEATURES_PER_TOKEN - i * FEATURES_PER_TOKEN;
+            let start_index = end_index - FEATURES_PER_TOKEN;
+
+            let id = ids[index as usize];
+            token_embeddings[id as usize].copy_from_slice(&model_inputs[start_index..end_index]);
+        }
+
         // differentiable_block.derivative(params);
 
         let run_dur = start_time.elapsed();
 
-        let derivatives: Vec<f32> = model_derivatives.test.as_slice().to_vec();
+        //let derivatives: Vec<f32> = model_derivatives.as_slice().to_vec();
         //dbg!(&derivatives);
 
         if running_average == 0.0 {
             running_average = val;
         }
-        running_average = running_average * 0.95 + val * 0.05;
+        running_average = running_average * 0.99 + val * 0.01;
 
         println!("\n");
         println!("Current cost: {val}");
         println!("Average cost: {running_average}");
         println!(
             "Current parameters: {:?}...",
-            &model_params.test[FEATURES_PER_TOKEN * VOCAB_SIZE + 1..][0..8]
+            &parameters[FEATURES_PER_TOKEN * VOCAB_SIZE + 1..][0..8]
         );
         println!(
             "Current derivatives: {:?}...",
@@ -98,7 +127,7 @@ pub fn run(derivative: crate::DFunc) {
         );
         println!("Time to run: {run_dur:?}");
 
-        for i in 0..model_params.test.len() {
+        for i in 0..parameters.len() {
             // HACK: Fix for lookup table
             if derivatives[i] == 0.0 {
                 continue;
@@ -110,12 +139,11 @@ pub fn run(derivative: crate::DFunc) {
             let velocity = velocity[i] / (1.0 - beta1.powi(step) + epsilon);
             let variance = variance[i] / (1.0 - beta2.powi(step) + epsilon);
 
-            model_params.test[i] =
-                model_params.test[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
+            parameters[i] = parameters[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
         }
 
         step += 1;
-        loop {}
+        //loop {}
         /*
         std::fs::write(
             "parameters.bin",
