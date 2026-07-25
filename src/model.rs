@@ -1,11 +1,12 @@
 use std::marker::PhantomData;
 
 use ad_trait::{AD, differentiable_function::DifferentiableFunctionTrait, reverse_ad::adr::adr};
+use echidna::Scalar;
 use rand::{RngExt, seq::IndexedRandom};
 use tokenizers::Tokenizer;
 
 #[derive(Clone)]
-pub struct Model<T: AD> {
+pub struct Model<T: Scalar> {
     tokenizer: Tokenizer,
     sources: Vec<String>,
     __phantom: PhantomData<T>,
