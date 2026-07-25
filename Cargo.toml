@@ -7,6 +7,8 @@ edition = "2024"
 hidden_from_enzyme = { path = "hidden_from_enzyme", default-features = false }
 libloading = "0.9.0"
 
+[features]
+default = ["hidden_from_enzyme/default"]
 
 [profile.release]
 lto = "fat"

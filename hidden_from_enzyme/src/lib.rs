@@ -1,7 +1,8 @@
+#![allow(unused)]
 #[cfg(feature = "do-stuff")]
 mod implementation;
-mod inputs;
-pub use inputs::*;
+pub mod shared;
+use shared::*;
 
 type DFunc = fn(&ModelTracked, &mut ModelTracked, ModelConsts) -> f32;
 

@@ -1,4 +1,8 @@
-use hidden_from_enzyme::{ModelConsts, ModelTracked};
+use std::hint::black_box;
+
+use hidden_from_enzyme::shared::{
+    CONTEXT_WINDOW, FEATURES_PER_TOKEN, ModelConsts, ModelTracked, VOCAB_SIZE,
+};
 
 pub fn run_model(
     parameters: &ModelTracked,
@@ -6,7 +10,20 @@ pub fn run_model(
                          //dup: &ModelParametersDuplicated,
                          //inputs: ModelInputs,
 ) -> f32 {
-    softmax(parameters.test)[consts.correct_byte]
+    let mut cost = 0.0;
+    let mut model_output = [0.0f32; 256];
+
+    for i in 0..256 {
+        for j in 0..FEATURES_PER_TOKEN * CONTEXT_WINDOW {
+            model_output[i] = model_output[i]
+                + parameters.inputs[j]
+                    * parameters.test[(i * FEATURES_PER_TOKEN * CONTEXT_WINDOW) + j];
+        }
+    }
+
+    //let predictions = softmax(model_output);
+
+    -model_output[consts.correct_byte].ln()
 }
 
 fn softmax<const N: usize>(input: [f32; N]) -> [f32; N] {

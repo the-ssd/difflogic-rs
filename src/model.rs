@@ -4,12 +4,6 @@ use ad_trait::{AD, differentiable_function::DifferentiableFunctionTrait, reverse
 use rand::{RngExt, seq::IndexedRandom};
 use tokenizers::Tokenizer;
 
-// in UTF-8 characters
-pub const CONTEXT_WINDOW: usize = 32;
-pub const FEATURES_PER_TOKEN: usize = 32;
-pub const VOCAB_SIZE: usize = 28996;
-pub const TESTS_IN_A_BATCH: usize = 32; // 8
-
 #[derive(Clone)]
 pub struct Model<T: AD> {
     tokenizer: Tokenizer,
