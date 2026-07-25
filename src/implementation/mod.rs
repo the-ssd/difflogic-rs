@@ -1,44 +1,32 @@
 use std::hint::black_box;
 
-use hidden_from_enzyme::shared::{CONTEXT_WINDOW, FEATURES_PER_TOKEN, ModelConsts, VOCAB_SIZE};
+use hidden_from_enzyme::shared::{INPUTS, OUTPUTS};
 
 pub fn run_model(
-    parameters: &Vec<f32>,
-    consts: ModelConsts, //parameters: ModelParameters,
-                         //dup: &ModelParametersDuplicated,
-                         //inputs: ModelInputs,
+    io: &Vec<f32>,
+    parameters: &Vec<f32>, //parameters: ModelParameters,
+                           //dup: &ModelParametersDuplicated,
+                           //inputs: ModelInputs,
 ) -> f32 {
-    let mut cost = 0.0;
-    let mut model_output = [0.0f32; 256];
-    //let model_ptr = &mut model_output;
+    let (inputs, outputs) = io.split_at(INPUTS);
 
-    //model_output[0] = parameters.weights[0] * parameters.weights[1];
-    /*for i in 0..FEATURES_PER_TOKEN * CONTEXT_WINDOW * 256 {
-        let input_index = i % FEATURES_PER_TOKEN * CONTEXT_WINDOW;
-        let out_index = i % 256;
-        model_output[i % 256] +=
-            parameters[i % FEATURES_PER_TOKEN * CONTEXT_WINDOW] * parameters[i + 1024];
-    }*/
-    for i in 0..256 {
-        let mut output = 0.0;
-        for j in 0..FEATURES_PER_TOKEN * CONTEXT_WINDOW {
-            let weight = parameters[(i * FEATURES_PER_TOKEN * CONTEXT_WINDOW) + j + 1024]; // (i * FEATURES_PER_TOKEN * CONTEXT_WINDOW) +  j
-            output += parameters[j] * weight;
+    let mut model_output = [0.0f32; OUTPUTS];
+
+    for i in 0..OUTPUTS {
+        for j in 0..INPUTS {
+            let weight = parameters[(i * INPUTS) + j];
+            model_output[i] += inputs[j] * weight;
         }
-
-        model_output[i] = output;
     }
 
-    /*model_output[consts.correct_byte] =
-    parameters.inputs[0] * parameters.test[consts.correct_byte] + 1.0;*/
-
-    let predictions = softmax(model_output);
-
-    let output = -(predictions[consts.correct_byte] + f32::EPSILON).ln();
-    if !output.is_finite() {
-        dbg!(output, predictions, predictions[consts.correct_byte]);
+    let mut cost = 0.0;
+    for i in 0..OUTPUTS {
+        //cost = cost + (parameters[INPUTS + i] - model_output[i]).abs().powi(2);
+        cost = cost + (outputs[i] - model_output[i]).abs().powi(1);
     }
-    output
+    //dbg!(&model_output[0..8]);
+
+    cost / OUTPUTS as f32
 }
 
 fn softmax<const N: usize>(input: [f32; N]) -> [f32; N] {
@@ -49,7 +37,7 @@ fn softmax<const N: usize>(input: [f32; N]) -> [f32; N] {
 
     let predictions = input.map(|x| (x - max).exp());
     let sum: f32 = predictions.iter().copied().sum(); //.reduce(|a, b| a + b).unwrap();
-    predictions.map(|x| x / (sum + 1e-8))
+    predictions.map(|x| x / sum)
 }
 
 fn sigmoid(input: f32) -> f32 {

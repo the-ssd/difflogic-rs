@@ -1,8 +1,8 @@
 use rand::{RngExt, seq::IndexedRandom};
-use tokenizers::Tokenizer;
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 
 use crate::shared::*;
-use std::{error::Error, time::Instant};
+use std::{error::Error, thread::Thread, time::Instant};
 
 pub fn run(derivative: crate::DFunc) {
     fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
@@ -17,92 +17,74 @@ pub fn run(derivative: crate::DFunc) {
     let mut parameters = load_parameters().unwrap_or_else(|_| {
         println!("Parameters updated, making new once");
         let mut params = vec![0.0; TOTAL_MODEL_PARAMS];
-        params.fill_with(rand::random);
+        params.fill_with(|| rand::random_range(-1.0..1.0));
         params
     });
 
     /*let mut token_embeddings: Vec<[f32; FEATURES_PER_TOKEN]> = vec![[0.0; _]; VOCAB_SIZE];
     token_embeddings.fill_with(rand::random);*/
 
-    let mut model_consts = ModelConsts::new();
-
     let mut rng = &mut rand::rng();
-    let tokenizer = Tokenizer::from_bytes(include_bytes!("../../../tokenizer.json")).unwrap();
-    let sources: Vec<String> =
-        postcard::from_bytes(&std::fs::read("sources.bin").unwrap()).unwrap();
     let mut running_average = 0.0;
     println!("Starting...");
 
+    let mut derivatives = vec![0.0; TOTAL_MODEL_PARAMS];
     let mut velocity = vec![0.0; TOTAL_MODEL_PARAMS];
     let mut variance = vec![0.0; TOTAL_MODEL_PARAMS];
 
     let beta1: f32 = 0.9;
     let beta2: f32 = 0.999;
-    let alpha = 0.0001; // 0.01
+    let alpha = 0.001; // 0.001
     let epsilon = 1e-8; // 1e-7
     //let epsilon = f64::EPSILON; // 1e-7
 
     let mut step = 1;
     loop {
         let start_time = Instant::now();
-        let src = sources.choose(rng).unwrap();
-        let start = rng.random_range(0..src.len());
-        let end = rng.random_range(start..src.len());
-        let new_src: String = src.chars().skip(start).take(end - start).collect();
 
-        let encoding = tokenizer.encode(new_src, false).unwrap();
-        let ids = encoding.get_ids();
-        let next_byte = (src.chars().nth(end + 1).unwrap_or(char::MIN) as u32).min(255) as usize;
-        model_consts.correct_byte = next_byte;
+        let (val, mut derivatives) = (0..TESTS_IN_A_BATCH)
+            .into_par_iter()
+            .map(|_| {
+                let mut io = vec![0.0; INPUTS + OUTPUTS];
+                for i in 0..INPUTS {
+                    io[i] = rand::random_range(-10.0..10.0);
+                    io[INPUTS + i % OUTPUTS] = rand::random_range(-10.0..10.0);
+                }
 
-        let mut inputs = [0.0f32; FEATURES_PER_TOKEN * CONTEXT_WINDOW];
-
-        let (token_embeddings, model_parameters) =
-            parameters.split_at_mut(FEATURES_PER_TOKEN * VOCAB_SIZE);
-        let (token_embeddings, _) = token_embeddings.as_chunks_mut::<FEATURES_PER_TOKEN>();
-        let mut model_inputs = vec![0.0; INPUTTED_MODEL_PARAMS];
-        model_inputs[INPUTS..].copy_from_slice(model_parameters);
-
-        for i in 0..CONTEXT_WINDOW {
-            let index = ids.len() as i32 - i as i32 - 1;
-            if index < 0 {
-                break;
-            }
-
-            let id = ids[index as usize];
-            let token = &token_embeddings[id as usize];
-
-            let end_index = CONTEXT_WINDOW * FEATURES_PER_TOKEN - i * FEATURES_PER_TOKEN;
-            let start_index = end_index - FEATURES_PER_TOKEN;
-            inputs[start_index..end_index].copy_from_slice(token);
+                let mut derivatives = vec![0.0; parameters.len()];
+                let val = derivative(&io, &parameters, &mut derivatives);
+                (val, derivatives)
+            })
+            .reduce(
+                || (0.0, vec![0.0; parameters.len()]),
+                |(val1, deriv1), (val2, deriv2)| {
+                    (
+                        val1 + val2,
+                        deriv1
+                            .into_iter()
+                            .zip(deriv2.into_iter())
+                            .map(|(a, b)| a + b)
+                            .collect(),
+                    )
+                },
+            );
+        let val = val / TESTS_IN_A_BATCH as f32;
+        for element in &mut derivatives {
+            *element = *element / TESTS_IN_A_BATCH as f32;
         }
-        model_inputs[0..INPUTS].copy_from_slice(&inputs);
 
-        let mut model_derivatives = vec![0.0; model_inputs.len()];
+        /*let mut io = vec![0.0; INPUTS + OUTPUTS];
+        for i in 0..INPUTS {
+            io[i] = rand::random_range(-10.0..10.0);
+            io[INPUTS + i % OUTPUTS] = rand::random_range(-10.0..10.0);
+        }
 
-        let val = derivative(&model_inputs, &mut model_derivatives, model_consts.clone());
-        if !model_derivatives[0].is_finite() {
+        derivatives.fill(0.0);
+        let val = derivative(&io, &parameters, &mut derivatives);*/
+
+        /*if !derivatives[0].is_finite() {
             panic!("Error");
-        }
-        let (model_inputs, model_derivatives) = model_derivatives.split_at(INPUTS);
-
-        let mut derivatives = vec![0.0; TOTAL_MODEL_PARAMS];
-        derivatives[FEATURES_PER_TOKEN * VOCAB_SIZE..].copy_from_slice(&model_derivatives);
-
-        for i in 0..CONTEXT_WINDOW {
-            let index = ids.len() as i32 - i as i32 - 1;
-            if index < 0 {
-                break;
-            }
-
-            let end_index = CONTEXT_WINDOW * FEATURES_PER_TOKEN - i * FEATURES_PER_TOKEN;
-            let start_index = end_index - FEATURES_PER_TOKEN;
-
-            let id = ids[index as usize];
-            token_embeddings[id as usize].copy_from_slice(&model_inputs[start_index..end_index]);
-        }
-
-        // differentiable_block.derivative(params);
+        }*/
 
         let run_dur = start_time.elapsed();
 
@@ -117,18 +99,15 @@ pub fn run(derivative: crate::DFunc) {
         println!("\n");
         println!("Current cost: {val}");
         println!("Average cost: {running_average}");
+        println!("Current parameters: {:?}...", &parameters[0..8]);
+        println!("Current derivatives: {:?}...", &derivatives[0..8]);
         println!(
-            "Current parameters: {:?}...",
-            &parameters[FEATURES_PER_TOKEN * VOCAB_SIZE + 1..][0..8]
+            "Time to run a batch: {run_dur:?}; A single item: {:?}",
+            run_dur.div_f32(TESTS_IN_A_BATCH as f32)
         );
-        println!(
-            "Current derivatives: {:?}...",
-            &derivatives[FEATURES_PER_TOKEN * VOCAB_SIZE + 1..][0..8]
-        );
-        println!("Time to run: {run_dur:?}");
 
         for i in 0..parameters.len() {
-            // HACK: Fix for lookup table
+            // HACK
             if derivatives[i] == 0.0 {
                 continue;
             }

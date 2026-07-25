@@ -7,22 +7,18 @@ use std::process::{Command, Stdio};
 use hidden_from_enzyme::{DFunc, shared::*};
 use libloading::{Library, Symbol};
 
-#[std::autodiff::autodiff_reverse(run_model_derivative_extra_args, Duplicated, /*Duplicated,*/ Const, Active)]
+#[std::autodiff::autodiff_reverse(run_model_derivative_extra_args, Const, Duplicated,  /*Duplicated,*/ Active)]
 fn run_model(
-    parameters: &Vec<f32>,
-    consts: ModelConsts, //parameters: ModelParameters,
-                         //dup: &ModelParametersDuplicated,
-                         //inputs: ModelInputs,
+    io: &Vec<f32>,
+    parameters: &Vec<f32>, //parameters: ModelParameters,
+                           //dup: &ModelParametersDuplicated,
+                           //inputs: ModelInputs,
 ) -> f32 {
-    implementation::run_model(parameters, consts)
+    implementation::run_model(io, parameters)
 }
 
-fn run_model_derivative(
-    parameters: &Vec<f32>,
-    derivatives: &mut Vec<f32>,
-    consts: ModelConsts,
-) -> f32 {
-    run_model_derivative_extra_args(parameters, derivatives, consts, 0.0)
+fn run_model_derivative(io: &Vec<f32>, parameters: &Vec<f32>, derivatives: &mut Vec<f32>) -> f32 {
+    run_model_derivative_extra_args(io, parameters, derivatives, 0.0)
 }
 
 fn main() {
