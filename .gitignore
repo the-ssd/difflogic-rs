@@ -1,4 +1,5 @@
 **/target
 tokenizer.json
-*.bin
 *.so
+*.bin
+*.bin.old

@@ -4,6 +4,16 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterato
 use crate::shared::*;
 use std::{error::Error, thread::Thread, time::Instant};
 
+pub fn sample() -> Vec<f32> {
+    let mut io = vec![0.0; INPUTS + OUTPUTS];
+    io[0] = rand::random_range(-1000.0..1000.0);
+    io[1] = rand::random_range(-1000.0..1000.0);
+    io[3] = rand::random_range(-1000.0..1000.0);
+    io[INPUTS] = io[0] * io[3] + io[1];
+
+    io
+}
+
 pub fn run(derivative: crate::DFunc) {
     fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
         let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
@@ -45,11 +55,7 @@ pub fn run(derivative: crate::DFunc) {
         let (val, mut derivatives) = (0..TESTS_IN_A_BATCH)
             .into_par_iter()
             .map(|_| {
-                let mut io = vec![0.0; INPUTS + OUTPUTS];
-                for i in 0..INPUTS {
-                    io[i] = rand::random_range(-10.0..10.0);
-                    io[INPUTS + i % OUTPUTS] = rand::random_range(-10.0..10.0);
-                }
+                let mut io = sample();
 
                 let mut derivatives = vec![0.0; parameters.len()];
                 let val = derivative(&io, &parameters, &mut derivatives);
@@ -68,9 +74,19 @@ pub fn run(derivative: crate::DFunc) {
                     )
                 },
             );
+
         let val = val / TESTS_IN_A_BATCH as f32;
         for element in &mut derivatives {
             *element = *element / TESTS_IN_A_BATCH as f32;
+        }
+
+        if !val.is_finite() {
+            parameters.iter().for_each(|x| {
+                if !x.is_finite() {
+                    println!("Found error in parameters")
+                }
+            });
+            panic!("Val = {val:?}");
         }
 
         /*let mut io = vec![0.0; INPUTS + OUTPUTS];
@@ -105,6 +121,7 @@ pub fn run(derivative: crate::DFunc) {
             "Time to run a batch: {run_dur:?}; A single item: {:?}",
             run_dur.div_f32(TESTS_IN_A_BATCH as f32)
         );
+        println!("Current iteration: {step}");
 
         for i in 0..parameters.len() {
             // HACK
@@ -123,12 +140,12 @@ pub fn run(derivative: crate::DFunc) {
 
         step += 1;
         //loop {}
-        /*
+
         std::fs::write(
             "parameters.bin",
-            postcard::to_allocvec(&model_params).unwrap(),
+            postcard::to_allocvec(&parameters).unwrap(),
         )
-        .unwrap();*/
+        .unwrap();
     }
 }
 
