@@ -6,10 +6,24 @@ use std::{error::Error, thread::Thread, time::Instant};
 
 pub fn sample() -> Vec<f32> {
     let mut io = vec![0.0; INPUTS + OUTPUTS];
-    io[0] = rand::random_range(-1000.0..1000.0);
-    io[1] = rand::random_range(-1000.0..1000.0);
-    io[3] = rand::random_range(-1000.0..1000.0);
-    io[INPUTS] = io[0] * io[3] + io[1];
+    let (inputs, outputs) = io.split_at_mut(INPUTS);
+    let (inputs, []) = inputs.as_chunks_mut::<BITS_IN_INT>() else {
+        panic!("slice didn't have even length")
+    };
+    let (outputs, []) = outputs.as_chunks_mut::<BITS_IN_INT>() else {
+        panic!("slice didn't have even length")
+    };
+
+    for i in inputs.iter_mut() {
+        i.fill_with(|| if rand::random() { 1.0 } else { 0.0 });
+    }
+
+    outputs[0] = inputs[0];
+    for i in 0..BITS_IN_INT {
+        outputs[0][i] = outputs[0][i] + inputs[1][i] - 2.0 * outputs[0][i] * inputs[1][i];
+        //outputs[0][i] = outputs[0][i] + inputs[1][i] - outputs[0][i] * inputs[1][i];
+        //outputs[0][i] = outputs[0][i] * inputs[1][i];
+    }
 
     io
 }
@@ -58,7 +72,10 @@ pub fn run(derivative: crate::DFunc) {
                 let mut io = sample();
 
                 let mut derivatives = vec![0.0; parameters.len()];
-                let val = derivative(&io, &parameters, &mut derivatives);
+                /// This can cause issues, but subnormals are really bad for performance
+                let val = unsafe {
+                    no_denormals::no_denormals(|| derivative(&io, &parameters, &mut derivatives))
+                };
                 (val, derivatives)
             })
             .reduce(
