@@ -58,7 +58,7 @@ pub fn run(derivative: crate::DFunc) {
 
     let beta1: f32 = 0.9;
     let beta2: f32 = 0.999;
-    let alpha = 0.001; // 0.001
+    let alpha = 0.05; // 0.001
     let epsilon = 1e-8; // 1e-7
     //let epsilon = f64::EPSILON; // 1e-7
 
@@ -153,6 +153,9 @@ pub fn run(derivative: crate::DFunc) {
             let variance = variance[i] / (1.0 - beta2.powi(step) + epsilon);
 
             parameters[i] = parameters[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
+            if parameters[i].is_nan() {
+                panic!();
+            }
         }
 
         step += 1;
