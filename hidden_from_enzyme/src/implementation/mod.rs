@@ -1,4 +1,4 @@
-use rand::{RngExt, seq::IndexedRandom};
+use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::IndexedRandom};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 
 use crate::shared::*;
@@ -31,7 +31,7 @@ pub fn sample() -> Vec<f32> {
 pub fn run(derivative: crate::DFunc) {
     fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
         let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
-        if params.len() != TOTAL_MODEL_PARAMS {
+        if params.len() != MODEL_PARAMS {
             return Err(Box::new(std::io::Error::other("different len")));
         }
 
@@ -39,9 +39,29 @@ pub fn run(derivative: crate::DFunc) {
     }
 
     let mut parameters = load_parameters().unwrap_or_else(|_| {
-        println!("Parameters updated, making new once");
-        let mut params = vec![0.0; TOTAL_MODEL_PARAMS];
-        params.fill_with(|| rand::random_range(-1.0..1.0));
+        println!("Making new parameters");
+        let mut params = vec![0.0; MODEL_PARAMS];
+        params.fill_with(|| rand::random_range(0.0..1.0));
+
+        let (layers, []) = params.as_chunks_mut::<PARAMS_PER_LAYER>() else {
+            panic!("slice didn't have even length")
+        };
+
+        for layer in layers {
+            let (layer, _) = layer.split_at_mut(PARAMS_FOR_GATE * GATES_PER_LAYER);
+            let (chunks, []) = layer.as_chunks_mut::<PARAMS_FOR_GATE>() else {
+                panic!()
+            };
+
+            for chunk in chunks {
+                chunk[0] = 0.7 + rand::random_range(-0.1..0.1);
+
+                for c in &mut chunk[1..] {
+                    *c = 0.2 + rand::random_range(-0.1..0.1);
+                }
+            }
+        }
+
         params
     });
 
@@ -52,9 +72,9 @@ pub fn run(derivative: crate::DFunc) {
     let mut running_average = 0.0;
     println!("Starting...");
 
-    let mut derivatives = vec![0.0; TOTAL_MODEL_PARAMS];
-    let mut velocity = vec![0.0; TOTAL_MODEL_PARAMS];
-    let mut variance = vec![0.0; TOTAL_MODEL_PARAMS];
+    let mut derivatives = vec![0.0; MODEL_PARAMS];
+    let mut velocity = vec![0.0; MODEL_PARAMS];
+    let mut variance = vec![0.0; MODEL_PARAMS];
 
     let beta1: f32 = 0.9;
     let beta2: f32 = 0.999;
@@ -97,32 +117,19 @@ pub fn run(derivative: crate::DFunc) {
             *element = *element / TESTS_IN_A_BATCH as f32;
         }
 
-        if !val.is_finite() {
+        if derivatives.iter().all(|x| *x == 0.0) {
+            panic!("Error with Enzyme")
+        }
+        /*if !val.is_finite() {
             parameters.iter().for_each(|x| {
                 if !x.is_finite() {
                     println!("Found error in parameters")
                 }
             });
             panic!("Val = {val:?}");
-        }
-
-        /*let mut io = vec![0.0; INPUTS + OUTPUTS];
-        for i in 0..INPUTS {
-            io[i] = rand::random_range(-10.0..10.0);
-            io[INPUTS + i % OUTPUTS] = rand::random_range(-10.0..10.0);
-        }
-
-        derivatives.fill(0.0);
-        let val = derivative(&io, &parameters, &mut derivatives);*/
-
-        /*if !derivatives[0].is_finite() {
-            panic!("Error");
         }*/
 
         let run_dur = start_time.elapsed();
-
-        //let derivatives: Vec<f32> = model_derivatives.as_slice().to_vec();
-        //dbg!(&derivatives);
 
         if running_average == 0.0 {
             running_average = val;
@@ -141,7 +148,7 @@ pub fn run(derivative: crate::DFunc) {
         println!("Current iteration: {step}");
 
         for i in 0..parameters.len() {
-            // HACK
+            // HACK: for unused derivatives
             if derivatives[i] == 0.0 {
                 continue;
             }
@@ -159,13 +166,12 @@ pub fn run(derivative: crate::DFunc) {
         }
 
         step += 1;
-        //loop {}
 
-        std::fs::write(
+        /*std::fs::write(
             "parameters.bin",
             postcard::to_allocvec(&parameters).unwrap(),
         )
-        .unwrap();
+        .unwrap();*/
     }
 }
 

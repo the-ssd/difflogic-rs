@@ -1,6 +1,7 @@
-use std::{hint::black_box, ops::Rem};
+use std::mem;
 
 use hidden_from_enzyme::shared::*;
+use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
 
 pub fn run_model(
     io: &Vec<f32>,
@@ -8,6 +9,8 @@ pub fn run_model(
                            //dup: &ModelParametersDuplicated,
                            //inputs: ModelInputs,
 ) -> f32 {
+    let rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
+
     let (inputs, outputs) = io.split_at(INPUTS);
     let (inputs, []) = inputs.as_chunks::<BITS_IN_INT>() else {
         panic!("slice didn't have even length")
@@ -17,27 +20,36 @@ pub fn run_model(
         panic!("slice didn't have even length")
     };
 
-    let (mixers, parameters) = parameters.split_at(MIXER_PARAMS_PER_LAYER * LAYERS);
-    let (mix_params, []) = mixers.as_chunks::<PARAMS_FOR_MIXER>() else {
+    let (parameters, []) = parameters.as_chunks::<PARAMS_PER_LAYER>() else {
         panic!("slice didn't have even length")
     };
 
-    // FMA, Div, CMP (Float Land) <=To/From=> (Int Land) And, Or, Xor, Not, Shift, CMP (==, Max value/index, < and >)
-    // Done: And, Or, Xor
-
-    let mut entropy = &mut (0.0, 0.0);
+    /*let (mixers, parameters) = parameters.split_at(MIXER_PARAMS_PER_LAYER * LAYERS);
+    let (mix_params, []) = mixers.as_chunks::<PARAMS_FOR_MIXER>() else {
+        panic!("slice didn't have even length")
+    };
 
     let (mix_params, []) = mix_params.as_chunks::<{ MIXER_PARAMS_PER_LAYER / PARAMS_FOR_MIXER }>()
     else {
         panic!("slice didn't have even length {:?}", mix_params.len())
     };
 
+    */
+
+    let mut entropy = &mut (0.0, 0.0);
+
     let mut layer_output = [[0.0; _]; _];
-    run_layer(entropy, &mut layer_output, inputs, &mix_params[0]);
+    run_layer(entropy, rng, &parameters[0], &mut layer_output, inputs);
 
     for i in 1..LAYERS {
         let layer_clone = layer_output;
-        run_layer(entropy, &mut layer_output, &layer_clone, &mix_params[i]);
+        run_layer(
+            entropy,
+            rng,
+            &parameters[i],
+            &mut layer_output,
+            &layer_clone,
+        );
         /*for (j, a) in layer_output.iter().enumerate() {
             if a.iter().any(|x| !x.is_finite()) {
                 panic!("Error on layer: {i}, part: {j}")
@@ -49,84 +61,81 @@ pub fn run_model(
     }
 
     let mut model_output = layer_output;
-
+    //let mut model_output = [parameters[0]];
     let mut cost = 0.0;
-    let mut any_bit_is_wrong = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
         for bit in 0..BITS_IN_INT {
             let diff = (outputs[i][bit] - model_output[i][bit]).abs();
-            //cost += diff.powi(2) / 8.0;
-            cost += diff.powi(1) / 16.0;
-
-            if diff > 0.5 {
-                any_bit_is_wrong += 1.0;
-            }
+            cost += diff.powi(2) * 2.0;
+            //cost += diff.powi(1);
         }
     }
+
     //dbg!(&model_output[0..8], entropy.0 / entropy.1, cost);
 
     // + any_bit_is_wrong
-    let entropy_penalty = (entropy.0 / entropy.1) * 0.01;
-    cost / OUTPUT_INTS as f32 //+ entropy_penalty
+
+    cost / (OUTPUT_INTS * BITS_IN_INT * 2) as f32 //+ (entropy.0 / entropy.1) * 0.01
 }
 
 fn run_layer(
     entropy: &mut (f32, f32),
-    layer_output: &mut [[f32; BITS_IN_INT]; OPERATIONS_PER_LAYER],
+    rng: &mut SmallRng,
+    parameters: &[f32; PARAMS_PER_LAYER],
+    layer_output: &mut [[f32; BITS_IN_INT]; GATES_PER_LAYER],
     inputs: &[[f32; BITS_IN_INT]],
-    mix_params: &[[f32; PARAMS_FOR_MIXER]],
+    //mix_params: &[[f32; PARAMS_FOR_MIXER]],
 ) {
-    for i in 0..AND_PER_LAYER {
-        let mut a = mix_ints(entropy, inputs, mix_params[i * 2 + 0]);
-        let b = mix_ints(entropy, inputs, mix_params[i * 2 + 1]);
+    let (parameters, []) = parameters.as_chunks::<PARAMS_FOR_GATE>() else {
+        panic!()
+    };
 
-        and(&mut a, b);
+    for i in 0..GATES_PER_LAYER {
+        // Enzyme is a bitch
+        //let mut tmp_gate_storage: [&[f32; BITS_IN_INT]; INPUTS_TO_GATES] = unsafe { mem::zeroed() }; //[[0.0; BITS_IN_INT]; INPUTS_TO_GATES];
+        let mut tmp_gate_storage = &mut [&[0.0; _]; INPUTS_TO_GATES]; //[[0.0; BITS_IN_INT]; INPUTS_TO_GATES];
+
+        for x in tmp_gate_storage.iter_mut() {
+            *x = &inputs[rng.random_range(0..inputs.len())];
+        }
+        /*for i in 0..INPUTS_TO_GATES {
+            tmp_gate_storage[i] = &inputs[rng.random_range(0..inputs.len())];
+        }*/
+
+        //tmp_gate_storage[0] = &inputs[rng.random_range(0..inputs.len())];
+        //tmp_gate_storage[1] = &inputs[rng.random_range(0..inputs.len())];
+        //let a = tmp_gate_storage[0];
+        //let b = tmp_gate_storage[1];
+        //let a = inputs[rng.random_range(0..inputs.len())];
+        //let b = inputs[rng.random_range(0..inputs.len())];
 
         for bit in 0..BITS_IN_INT {
-            // + f32::MIN_POSITIVE is to stop llvm from optimizing this into a memcpy
-            // my life is sad
-            layer_output[i][bit] = a[bit] + f32::MIN_POSITIVE; // and(a, b);
+            let mut output = 0.0;
+
+            /*output += a[bit] * b[bit] * sinusoidal_estimator(parameters[i][0]);
+            output += (1.0 - a[bit]) * b[bit] * sinusoidal_estimator(parameters[i][1]);
+            output += a[bit] * (1.0 - b[bit]) * sinusoidal_estimator(parameters[i][2]);
+            output += (1.0 - a[bit]) * (1.0 - b[bit]) * sinusoidal_estimator(parameters[i][3]);*/
+
+            for j in 0..PARAMS_FOR_GATE {
+                let mut row = 1.0;
+
+                // for each bit in it's 1 invert
+                for bit2 in 0..INPUTS_TO_GATES {
+                    let invert = (j >> bit2) & 1 == 1;
+
+                    let input = tmp_gate_storage[bit2][bit];
+
+                    row *= if invert { 1.0 - input } else { input };
+                    //row *= input;
+                }
+
+                output += row * sinusoidal_estimator(parameters[i][j])
+            }
+
+            layer_output[i][bit] = output;
         }
-    }
-
-    for i in 0..OR_PER_LAYER {
-        let mut a = mix_ints(entropy, inputs, mix_params[i * 2 + 0 + 2 * AND_PER_LAYER]);
-        let b = mix_ints(entropy, inputs, mix_params[i * 2 + 1 + 2 * AND_PER_LAYER]);
-
-        or(&mut a, b);
-
-        for bit in 0..BITS_IN_INT {
-            // + f32::MIN_POSITIVE is to stop llvm from optimizing this into a memcpy
-            // my life is sad
-            layer_output[AND_PER_LAYER + i][bit] = a[bit] + f32::MIN_POSITIVE; // and(a, b);
-        }
-    }
-
-    for i in 0..XOR_PER_LAYER {
-        let offset = AND_PER_LAYER + OR_PER_LAYER;
-        let mut a = mix_ints(entropy, inputs, mix_params[i * 2 + 0 + offset * 2]);
-        let b = mix_ints(entropy, inputs, mix_params[i * 2 + 1 + offset * 2]);
-
-        xor(&mut a, b);
-
-        for bit in 0..BITS_IN_INT {
-            // + f32::MIN_POSITIVE is to stop llvm from optimizing this into a memcpy
-            // my life is sad
-            layer_output[offset + i][bit] = a[bit] + f32::MIN_POSITIVE; // and(a, b);
-        }
-    }
-    for i in 0..PLUS_PER_LAYER {
-        let offset = AND_PER_LAYER + OR_PER_LAYER + XOR_PER_LAYER;
-        let mut a = mix_ints(entropy, inputs, mix_params[i * 2 + 0 + offset * 2]);
-        let b = mix_ints(entropy, inputs, mix_params[i * 2 + 1 + offset * 2]);
-
-        a = plus(a, b);
-
-        for bit in 0..BITS_IN_INT {
-            // + f32::MIN_POSITIVE is to stop llvm from optimizing this into a memcpy
-            // my life is sad
-            layer_output[offset + i][bit] = a[bit] + f32::MIN_POSITIVE; // and(a, b);
-        }
+        //
     }
 }
 
@@ -232,6 +241,11 @@ fn sigmoid_all(input: &mut [f32]) {
     for i in input {
         *i = sigmoid(*i);
     }
+}
+
+// 0 to 1
+fn sinusoidal_estimator(input: f32) -> f32 {
+    0.5 + 0.5 * input.sin()
 }
 
 /*fn sigmoid_like(input: f32) -> f32 {
