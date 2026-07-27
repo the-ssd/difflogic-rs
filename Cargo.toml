@@ -11,5 +11,8 @@ rand = "0.10.2"
 [features]
 default = ["hidden_from_enzyme/default"]
 
+[profile.dev]
+lto = "fat"
+
 [profile.release]
 lto = "fat"

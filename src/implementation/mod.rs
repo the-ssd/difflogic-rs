@@ -4,6 +4,8 @@ use hidden_from_enzyme::shared::*;
 use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
 
 pub fn run_model(
+    tmp_storage: &mut [f32],
+    tmp_storage2: &mut [f32],
     io: &Vec<f32>,
     parameters: &Vec<f32>, //parameters: ModelParameters,
                            //dup: &ModelParametersDuplicated,
@@ -38,20 +40,22 @@ pub fn run_model(
 
     let mut entropy = &mut (0.0, 0.0);
 
-    let mut layer_output = &mut [[0.0; _]; _];
+    let (layer_output, []) = tmp_storage.as_chunks_mut::<BITS_IN_INT>() else {
+        panic!()
+    };
+    let (layer_output2, []) = tmp_storage2.as_chunks_mut::<BITS_IN_INT>() else {
+        panic!()
+    };
+
+    //let mut layer_output = &mut [[0.0; BITS_IN_INT]; GATES_PER_LAYER];
     run_layer(entropy, rng, &parameters[0], layer_output, inputs);
 
     for i in 1..LAYERS {
-        let layer_clone = *layer_output;
-        run_layer(entropy, rng, &parameters[i], layer_output, &layer_clone);
-        /*for (j, a) in layer_output.iter().enumerate() {
-            if a.iter().any(|x| !x.is_finite()) {
-                panic!("Error on layer: {i}, part: {j}")
-            }
-            if a.iter().any(|x| *x > 1.0 || *x < 0.0) {
-                panic!("Out of range bit on: {i} {j}; {a:?}")
-            }
-        }*/
+        for (i, out) in layer_output2.iter_mut().enumerate() {
+            *out = layer_output[i];
+        }
+
+        run_layer(entropy, rng, &parameters[i], layer_output, layer_output2);
     }
 
     let mut model_output = layer_output;
@@ -76,8 +80,8 @@ pub fn run_model(
 fn run_layer(
     entropy: &mut (f32, f32),
     rng: &mut SmallRng,
-    parameters: &[f32; PARAMS_PER_LAYER],
-    layer_output: &mut [[f32; BITS_IN_INT]; GATES_PER_LAYER],
+    parameters: &[f32],
+    layer_output: &mut [[f32; BITS_IN_INT]],
     inputs: &[[f32; BITS_IN_INT]],
     //mix_params: &[[f32; PARAMS_FOR_MIXER]],
 ) {
