@@ -54,10 +54,15 @@ pub fn run(derivative: crate::DFunc) {
             };
 
             for chunk in chunks {
-                chunk[0] = 0.9 + rand::random_range(-0.05..0.05);
-
-                for c in &mut chunk[1..] {
+                for c in &mut chunk[..] {
                     *c = 0.1 + rand::random_range(-0.05..0.05);
+                }
+
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    if i % 2 == 1 {
+                        continue;
+                    }
+                    *c = 0.9 + rand::random_range(-0.05..0.05);
                 }
             }
         }
@@ -69,7 +74,7 @@ pub fn run(derivative: crate::DFunc) {
     token_embeddings.fill_with(rand::random);*/
 
     let mut rng = &mut rand::rng();
-    let mut running_average = 0.0;
+    let mut running_average = 1.0;
     println!("Starting...");
 
     let mut derivatives = vec![0.0; MODEL_PARAMS];
@@ -131,9 +136,6 @@ pub fn run(derivative: crate::DFunc) {
 
         let run_dur = start_time.elapsed();
 
-        if running_average == 0.0 {
-            running_average = val;
-        }
         running_average = running_average * 0.99 + val * 0.01;
 
         println!("\n");

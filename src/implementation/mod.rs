@@ -38,18 +38,12 @@ pub fn run_model(
 
     let mut entropy = &mut (0.0, 0.0);
 
-    let mut layer_output = [[0.0; _]; _];
-    run_layer(entropy, rng, &parameters[0], &mut layer_output, inputs);
+    let mut layer_output = &mut [[0.0; _]; _];
+    run_layer(entropy, rng, &parameters[0], layer_output, inputs);
 
     for i in 1..LAYERS {
-        let layer_clone = layer_output;
-        run_layer(
-            entropy,
-            rng,
-            &parameters[i],
-            &mut layer_output,
-            &layer_clone,
-        );
+        let layer_clone = *layer_output;
+        run_layer(entropy, rng, &parameters[i], layer_output, &layer_clone);
         /*for (j, a) in layer_output.iter().enumerate() {
             if a.iter().any(|x| !x.is_finite()) {
                 panic!("Error on layer: {i}, part: {j}")
@@ -87,16 +81,24 @@ fn run_layer(
     inputs: &[[f32; BITS_IN_INT]],
     //mix_params: &[[f32; PARAMS_FOR_MIXER]],
 ) {
-    let (parameters, []) = parameters.as_chunks::<PARAMS_FOR_GATE>() else {
+    let (gate_parameters, alternative_connections) =
+        parameters.split_at(GATES_PER_LAYER * PARAMS_FOR_GATE);
+    let (gate_parameters, []) = gate_parameters.as_chunks::<PARAMS_FOR_GATE>() else {
         panic!()
     };
+    let (alternative_connections, []) =
+        alternative_connections.as_chunks::<{ CONNECTION_OPTIONS * INPUTS_TO_GATES }>()
+    else {
+        panic!()
+    };
+    let mut alternative_connections = alternative_connections[0];
 
     for i in 0..GATES_PER_LAYER {
         // Enzyme is a bitch
-        let mut tmp_gate_storage = &mut [0usize; INPUTS_TO_GATES];
+        let mut tmp_gate_storage = &mut [0usize; INPUTS_TO_GATES * CONNECTION_OPTIONS];
 
-        for i in 0..INPUTS_TO_GATES {
-            tmp_gate_storage[0] = rng.random_range(0..inputs.len());
+        for i in 0..tmp_gate_storage.len() {
+            tmp_gate_storage[i] = rng.random_range(0..inputs.len());
         }
 
         for bit in 0..BITS_IN_INT {
@@ -105,17 +107,34 @@ fn run_layer(
             for j in 0..PARAMS_FOR_GATE {
                 let mut row = 1.0;
 
-                // for each bit in it's 1 invert
+                // for each bit of _i_ if it's 1 invert input to the gate
                 for bit2 in 0..INPUTS_TO_GATES {
                     let invert = (j >> bit2) & 1 == 1;
 
-                    let input = inputs[tmp_gate_storage[bit2]][bit];
+                    // mix using alternative_connections
+                    for i in 0..CONNECTION_OPTIONS {
+                        softmax_mut(
+                            &mut alternative_connections
+                                [i * INPUTS_TO_GATES..(i + 1) * INPUTS_TO_GATES],
+                        );
+                    }
+
+                    let mut input = 0.0;
+
+                    for i in 0..CONNECTION_OPTIONS {
+                        let index = i * INPUTS_TO_GATES + bit2;
+                        input +=
+                            inputs[tmp_gate_storage[index]][bit] * alternative_connections[index];
+                    }
+
+                    // [bit2 * INPUTS_TO_GATES + i] i from loop 0..ALTERNATIVE_CONNECTIONS;
+                    let selected_connection = bit2;
+                    let input = inputs[tmp_gate_storage[selected_connection]][bit];
 
                     row *= if invert { 1.0 - input } else { input };
-                    //row *= input;
                 }
 
-                output += row * sinusoidal_estimator(parameters[i][j])
+                output += row * sinusoidal_estimator(gate_parameters[i][j])
             }
 
             layer_output[i][bit] = output;
