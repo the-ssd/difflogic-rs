@@ -54,10 +54,10 @@ pub fn run(derivative: crate::DFunc) {
             };
 
             for chunk in chunks {
-                chunk[0] = 0.7 + rand::random_range(-0.1..0.1);
+                chunk[0] = 0.9 + rand::random_range(-0.05..0.05);
 
                 for c in &mut chunk[1..] {
-                    *c = 0.2 + rand::random_range(-0.1..0.1);
+                    *c = 0.1 + rand::random_range(-0.05..0.05);
                 }
             }
         }

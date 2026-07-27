@@ -10,8 +10,7 @@ pub const OUTPUT_INTS: usize = 1;
 pub const OUTPUTS: usize = BITS_IN_INT * OUTPUT_INTS;
 
 pub const LAYERS: usize = 8;
-pub const GATES_PER_LAYER: usize = 64;
-/// Not implemented
+pub const GATES_PER_LAYER: usize = 128;
 pub const INPUTS_TO_GATES: usize = 2;
 pub const PARAMS_FOR_GATE: usize = 2usize.pow(INPUTS_TO_GATES as u32);
 

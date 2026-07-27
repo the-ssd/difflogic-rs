@@ -62,6 +62,7 @@ pub fn run_model(
 
     let mut model_output = layer_output;
     //let mut model_output = [parameters[0]];
+
     let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
         for bit in 0..BITS_IN_INT {
@@ -75,7 +76,7 @@ pub fn run_model(
 
     // + any_bit_is_wrong
 
-    cost / (OUTPUT_INTS * BITS_IN_INT * 2) as f32 //+ (entropy.0 / entropy.1) * 0.01
+    cost / (OUTPUT_INTS * BITS_IN_INT / 2) as f32 //+ (entropy.0 / entropy.1) * 0.01
 }
 
 fn run_layer(
@@ -92,30 +93,14 @@ fn run_layer(
 
     for i in 0..GATES_PER_LAYER {
         // Enzyme is a bitch
-        //let mut tmp_gate_storage: [&[f32; BITS_IN_INT]; INPUTS_TO_GATES] = unsafe { mem::zeroed() }; //[[0.0; BITS_IN_INT]; INPUTS_TO_GATES];
-        let mut tmp_gate_storage = &mut [&[0.0; _]; INPUTS_TO_GATES]; //[[0.0; BITS_IN_INT]; INPUTS_TO_GATES];
+        let mut tmp_gate_storage = &mut [0usize; INPUTS_TO_GATES];
 
-        for x in tmp_gate_storage.iter_mut() {
-            *x = &inputs[rng.random_range(0..inputs.len())];
+        for i in 0..INPUTS_TO_GATES {
+            tmp_gate_storage[0] = rng.random_range(0..inputs.len());
         }
-        /*for i in 0..INPUTS_TO_GATES {
-            tmp_gate_storage[i] = &inputs[rng.random_range(0..inputs.len())];
-        }*/
-
-        //tmp_gate_storage[0] = &inputs[rng.random_range(0..inputs.len())];
-        //tmp_gate_storage[1] = &inputs[rng.random_range(0..inputs.len())];
-        //let a = tmp_gate_storage[0];
-        //let b = tmp_gate_storage[1];
-        //let a = inputs[rng.random_range(0..inputs.len())];
-        //let b = inputs[rng.random_range(0..inputs.len())];
 
         for bit in 0..BITS_IN_INT {
             let mut output = 0.0;
-
-            /*output += a[bit] * b[bit] * sinusoidal_estimator(parameters[i][0]);
-            output += (1.0 - a[bit]) * b[bit] * sinusoidal_estimator(parameters[i][1]);
-            output += a[bit] * (1.0 - b[bit]) * sinusoidal_estimator(parameters[i][2]);
-            output += (1.0 - a[bit]) * (1.0 - b[bit]) * sinusoidal_estimator(parameters[i][3]);*/
 
             for j in 0..PARAMS_FOR_GATE {
                 let mut row = 1.0;
@@ -124,7 +109,7 @@ fn run_layer(
                 for bit2 in 0..INPUTS_TO_GATES {
                     let invert = (j >> bit2) & 1 == 1;
 
-                    let input = tmp_gate_storage[bit2][bit];
+                    let input = inputs[tmp_gate_storage[bit2]][bit];
 
                     row *= if invert { 1.0 - input } else { input };
                     //row *= input;
@@ -135,7 +120,6 @@ fn run_layer(
 
             layer_output[i][bit] = output;
         }
-        //
     }
 }
 
