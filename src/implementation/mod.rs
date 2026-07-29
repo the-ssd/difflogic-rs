@@ -4,8 +4,8 @@ use hidden_from_enzyme::shared::*;
 use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
 
 pub fn run_model(
-    tmp_storage: &mut [f32],
-    tmp_storage2: &mut [f32],
+    layer_output: &mut [f32],
+    layer_output2: &mut [f32],
     io: &Vec<f32>,
     parameters: &Vec<f32>, //parameters: ModelParameters,
                            //dup: &ModelParametersDuplicated,
@@ -14,14 +14,8 @@ pub fn run_model(
     let rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
 
     let (inputs, outputs) = io.split_at(INPUTS);
-    let (inputs, []) = inputs.as_chunks::<BITS_IN_INT>() else {
-        panic!("slice didn't have even length")
-    };
 
-    let (outputs, []) = outputs.as_chunks::<BITS_IN_INT>() else {
-        panic!("slice didn't have even length")
-    };
-
+    let (parameters, _) = parameters.split_at(PARAMS_PER_LAYER * LAYERS);
     let (parameters, []) = parameters.as_chunks::<PARAMS_PER_LAYER>() else {
         panic!("slice didn't have even length")
     };
@@ -40,28 +34,56 @@ pub fn run_model(
 
     let mut entropy = &mut (0.0, 0.0);
 
-    let (layer_output, []) = tmp_storage.as_chunks_mut::<BITS_IN_INT>() else {
-        panic!()
-    };
-    let (layer_output2, []) = tmp_storage2.as_chunks_mut::<BITS_IN_INT>() else {
-        panic!()
-    };
-
     //let mut layer_output = &mut [[0.0; BITS_IN_INT]; GATES_PER_LAYER];
-    run_layer(entropy, rng, &parameters[0], layer_output, inputs);
-
+    run_layer(entropy, rng, 0, &parameters[0], layer_output, inputs);
+    //dbg!(&layer_output);
     for i in 1..LAYERS {
         for (i, out) in layer_output2.iter_mut().enumerate() {
             *out = layer_output[i];
         }
 
-        run_layer(entropy, rng, &parameters[i], layer_output, layer_output2);
+        run_layer(entropy, rng, i, &parameters[i], layer_output, layer_output2);
     }
 
     let mut model_output = layer_output;
-    //let mut model_output = [parameters[0]];
+    let mut categories = [0.0f32; 10];
 
-    let mut cost = 0.0;
+    /*for j in 0..10 {
+        let mut sum = 0.0;
+        for (i, out) in model_output.iter().enumerate() {
+            let weight = gates_to_output[j * model_output.len() + i];
+            let weight = sinusoidal_estimator(weight);
+            sum += out * weight;
+        }
+        categories[j] = sum / model_output.len() as f32;
+    }*/
+
+    let bits_per_category = model_output.len() / 10;
+    let mut index = 0;
+    let mut step = 0;
+    for i in model_output.iter() {
+        //assert!(*i >= 0.0 && *i <= 1.0);
+        categories[index] += *i;
+        step += 1;
+
+        if step > bits_per_category {
+            step = 0;
+            index += 1;
+        }
+    }
+    for category in categories.iter_mut() {
+        *category /= (bits_per_category / 100) as f32;
+    }
+    //let categories = softmax(categories);
+    //dbg!(&categories);
+    softmax_mut(&mut categories);
+    model_output[0..10].copy_from_slice(&categories);
+
+    let true_category = outputs[0] as usize;
+
+    -categories[true_category].ln() / -(1.0 / 10.0f32).ln()
+
+    /*let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
         for bit in 0..BITS_IN_INT {
             let diff = (outputs[i][bit] - model_output[i][bit]).abs();
@@ -72,17 +94,16 @@ pub fn run_model(
 
     //dbg!(&model_output[0..8], entropy.0 / entropy.1, cost);
 
-    // + any_bit_is_wrong
-
-    cost / (OUTPUT_INTS * BITS_IN_INT / 2) as f32 //+ (entropy.0 / entropy.1) * 0.01
+    cost / (OUTPUT_INTS * BITS_IN_INT / 2) as f32 //+ (entropy.0 / entropy.1) * 0.01*/
 }
 
 fn run_layer(
     entropy: &mut (f32, f32),
     rng: &mut SmallRng,
+    layer_index: usize,
     parameters: &[f32],
-    layer_output: &mut [[f32; BITS_IN_INT]],
-    inputs: &[[f32; BITS_IN_INT]],
+    layer_output: &mut [f32],
+    inputs: &[f32],
     //mix_params: &[[f32; PARAMS_FOR_MIXER]],
 ) {
     let (gate_parameters, alternative_connections) =
@@ -91,61 +112,64 @@ fn run_layer(
         panic!()
     };
     let (alternative_connections, []) =
-        alternative_connections.as_chunks::<{ CONNECTION_OPTIONS * INPUTS_TO_GATES }>()
+        alternative_connections.as_chunks::<{ CONNECTION_OPTIONS }>()
+    else {
+        panic!()
+    };
+    let (alternative_connections, []) = alternative_connections.as_chunks::<{ INPUTS_TO_GATES }>()
     else {
         panic!()
     };
     let mut alternative_connections = alternative_connections[0];
+    // mix using alternative_connections
+    for i in 0..CONNECTION_OPTIONS {
+        softmax_mut(&mut alternative_connections[i]);
+    }
+
+    let offset = 2usize.pow(layer_index as u32);
+    //let offset = rng.random_range(0..inputs.len())
 
     for i in 0..GATES_PER_LAYER {
-        // Enzyme is a bitch
         let mut tmp_gate_storage = &mut [0usize; INPUTS_TO_GATES * CONNECTION_OPTIONS];
 
         for i in 0..tmp_gate_storage.len() {
             tmp_gate_storage[i] = rng.random_range(0..inputs.len());
         }
+        //tmp_gate_storage[0] = i % inputs.len();
+        //tmp_gate_storage[1] = (i + offset) % inputs.len();
 
-        for bit in 0..BITS_IN_INT {
-            let mut output = 0.0;
+        let mut output = 0.0;
 
-            for j in 0..PARAMS_FOR_GATE {
-                let mut row = 1.0;
+        for j in 0..PARAMS_FOR_GATE {
+            let mut row = 1.0;
 
-                // for each bit of _i_ if it's 1 invert input to the gate
-                for bit2 in 0..INPUTS_TO_GATES {
-                    let invert = (j >> bit2) & 1 == 1;
+            // for each bit of _i_ if it's 1 invert input to the gate
+            for bit2 in 0..INPUTS_TO_GATES {
+                let invert = (j >> bit2) & 1 == 1;
 
-                    // mix using alternative_connections
-                    for i in 0..CONNECTION_OPTIONS {
-                        softmax_mut(
-                            &mut alternative_connections
-                                [i * INPUTS_TO_GATES..(i + 1) * INPUTS_TO_GATES],
-                        );
-                    }
+                let mut input = 0.0;
 
-                    let mut input = 0.0;
+                // Enzyme can't compile alternative_connections[bit2][i]
+                /*for i in 0..CONNECTION_OPTIONS {
+                    let index = i * INPUTS_TO_GATES + bit2;
+                    input += inputs[tmp_gate_storage[index]] * alternative_connections[bit2][i];
+                }*/
 
-                    for i in 0..CONNECTION_OPTIONS {
-                        let index = i * INPUTS_TO_GATES + bit2;
-                        input +=
-                            inputs[tmp_gate_storage[index]][bit] * alternative_connections[index];
-                    }
+                // [bit2 * INPUTS_TO_GATES + i] i from loop 0..ALTERNATIVE_CONNECTIONS;
+                let selected_connection = bit2;
+                let input = inputs[tmp_gate_storage[selected_connection]];
 
-                    // [bit2 * INPUTS_TO_GATES + i] i from loop 0..ALTERNATIVE_CONNECTIONS;
-                    let selected_connection = bit2;
-                    let input = inputs[tmp_gate_storage[selected_connection]][bit];
-
-                    row *= if invert { 1.0 - input } else { input };
-                }
-
-                output += row * sinusoidal_estimator(gate_parameters[i][j])
+                row *= if invert { 1.0 - input } else { input };
             }
 
-            layer_output[i][bit] = output;
+            output += row * sinusoidal_estimator(gate_parameters[i][j])
         }
+        //assert!(output >= 0.0 && output <= 1.0, "{output}");
+        layer_output[i] = output;
     }
 }
 
+/*
 fn mix<const N: usize>(entropy: &mut (f32, f32), input: &[f32], parameters: [f32; N]) -> f32 {
     let parameters = softmax(parameters);
 
@@ -158,7 +182,6 @@ fn mix<const N: usize>(entropy: &mut (f32, f32), input: &[f32], parameters: [f32
 
     output
 }
-
 fn mix_ints<const N: usize>(
     entropy: &mut (f32, f32),
     input: &[[f32; BITS_IN_INT]],
@@ -188,6 +211,7 @@ fn mix_ints<const N: usize>(
 
     output
 }
+*/
 
 fn entropy_real(input: &[f32]) -> f32 {
     let mut entropy = 0.0;
@@ -252,7 +276,7 @@ fn sigmoid_all(input: &mut [f32]) {
 
 // 0 to 1
 fn sinusoidal_estimator(input: f32) -> f32 {
-    0.5 + 0.5 * input.sin()
+    0.5 + 0.5 * (input * std::f32::consts::FRAC_PI_2).sin()
 }
 
 /*fn sigmoid_like(input: f32) -> f32 {

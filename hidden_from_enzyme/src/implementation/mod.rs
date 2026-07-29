@@ -1,113 +1,136 @@
-use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::IndexedRandom};
+use rand::{
+    RngExt, SeedableRng,
+    rngs::SmallRng,
+    seq::{IndexedRandom, IteratorRandom},
+};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 
 use crate::shared::*;
-use std::{error::Error, thread::Thread, time::Instant};
+use std::{error::Error, path::PathBuf, thread::Thread, time::Instant};
 
 pub fn sample() -> Vec<f32> {
+    //let path = "dataset/CIFAR-10-images-master/train";
+    let path = "dataset/mnist_png/training";
+    let mut dirs = std::fs::read_dir(path).unwrap().collect::<Vec<_>>();
+
+    dirs.sort_by_key(|x| x.as_ref().unwrap().file_name().into_string().unwrap());
+
+    let (category, dir) = dirs
+        .into_iter()
+        .enumerate()
+        .choose(&mut rand::rng())
+        .unwrap();
+
+    let image = std::fs::read_dir(dir.unwrap().path())
+        .unwrap()
+        .choose(&mut rand::rng())
+        .unwrap()
+        .unwrap();
+
+    path_to_io(image.path(), category)
+}
+
+fn path_to_io(path: PathBuf, category: usize) -> Vec<f32> {
+    let image = image::open(path).unwrap().into_luma8(); // .into_rgb8()
+    assert_eq!(image.pixels().len(), INPUTS / 2);
+
     let mut io = vec![0.0; INPUTS + OUTPUTS];
     let (inputs, outputs) = io.split_at_mut(INPUTS);
-    let (inputs, []) = inputs.as_chunks_mut::<BITS_IN_INT>() else {
-        panic!("slice didn't have even length")
-    };
-    let (outputs, []) = outputs.as_chunks_mut::<BITS_IN_INT>() else {
-        panic!("slice didn't have even length")
-    };
 
-    for i in inputs.iter_mut() {
-        i.fill_with(|| if rand::random() { 1.0 } else { 0.0 });
-    }
+    for (i, p) in image.pixels().enumerate() {
+        //for (i, p) in image.into_raw().iter().enumerate() {
+        let byte = p.0[0];
+        //let byte = *p;
 
-    outputs[0] = inputs[0];
-    for i in 0..BITS_IN_INT {
-        outputs[0][i] = outputs[0][i] + inputs[1][i] - 2.0 * outputs[0][i] * inputs[1][i];
-        //outputs[0][i] = outputs[0][i] + inputs[1][i] - outputs[0][i] * inputs[1][i];
-        //outputs[0][i] = outputs[0][i] * inputs[1][i];
+        //let thing = byte / 64;
+        let on = byte > 85;
+        let on2 = byte > 170;
+        let input = if on { 1.0 } else { 0.0 };
+        let input2 = if on2 { 1.0 } else { 0.0 };
+
+        inputs[i * 2 + 0] = input;
+        inputs[i * 2 + 1] = input2;
     }
+    // HACK:
+    outputs[0] = category as f32;
 
     io
 }
 
-pub fn run(derivative: crate::DFunc) {
-    fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
-        let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
-        if params.len() != MODEL_PARAMS {
-            return Err(Box::new(std::io::Error::other("different len")));
-        }
+fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
+    //let path = "dataset/CIFAR-10-images-master/train";
+    let path = "dataset/mnist_png/training";
+    let mut dirs = std::fs::read_dir(path).unwrap().collect::<Vec<_>>();
 
-        Ok(params)
-    }
+    dirs.sort_by_key(|x| x.as_ref().unwrap().file_name().into_string().unwrap());
 
-    let mut parameters = load_parameters().unwrap_or_else(|_| {
-        println!("Making new parameters");
-        let mut params = vec![0.0; MODEL_PARAMS];
-        params.fill_with(|| rand::random_range(0.0..1.0));
+    let (correct, total) = dirs
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, dir)| (i, std::fs::read_dir(dir.unwrap().path()).unwrap()))
+        .map(|(category, dir)| {
+            let mut correct = 0;
+            let mut total = 0;
+            assert!(all == false);
 
-        let (layers, []) = params.as_chunks_mut::<PARAMS_PER_LAYER>() else {
-            panic!("slice didn't have even length")
-        };
+            let dir = dir.sample(&mut rand::rng(), 100);
+            for file in dir {
+                let io = path_to_io(file.unwrap().path(), category);
 
-        for layer in layers {
-            let (layer, _) = layer.split_at_mut(PARAMS_FOR_GATE * GATES_PER_LAYER);
-            let (chunks, []) = layer.as_chunks_mut::<PARAMS_FOR_GATE>() else {
-                panic!()
-            };
+                let (_, vec) = run_model(&io, parameters);
+                let vec = &vec[0..10];
 
-            for chunk in chunks {
-                for c in &mut chunk[..] {
-                    *c = 0.1 + rand::random_range(-0.05..0.05);
+                if vec.iter().all(|x| vec[category] >= *x) {
+                    correct += 1;
                 }
-
-                for (i, c) in chunk.iter_mut().enumerate() {
-                    if i % 2 == 1 {
-                        continue;
-                    }
-                    *c = 0.9 + rand::random_range(-0.05..0.05);
-                }
+                total += 1;
             }
-        }
+            (correct, total)
+        })
+        .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let accuracy = correct as f32 / total as f32 * 100.0;
+    accuracy
+}
 
-        params
-    });
-
+pub fn run(normal: crate::Func, derivative: crate::DFunc) {
     /*let mut token_embeddings: Vec<[f32; FEATURES_PER_TOKEN]> = vec![[0.0; _]; VOCAB_SIZE];
     token_embeddings.fill_with(rand::random);*/
 
     let mut rng = &mut rand::rng();
     let mut running_average = 1.0;
+    let mut running_average_train_acc = 0.1;
+    let mut accuracy = 0.0;
     println!("Starting...");
 
-    let mut derivatives = vec![0.0; MODEL_PARAMS];
-    let mut velocity = vec![0.0; MODEL_PARAMS];
-    let mut variance = vec![0.0; MODEL_PARAMS];
-
-    let beta1: f32 = 0.9;
-    let beta2: f32 = 0.999;
-    let alpha = 0.05; // 0.001
-    let epsilon = 1e-8; // 1e-7
-    //let epsilon = f64::EPSILON; // 1e-7
-
-    let mut step = 1;
-    loop {
+    adam_optimizer(|step, parameters| {
         let start_time = Instant::now();
 
-        let (val, mut derivatives) = (0..TESTS_IN_A_BATCH)
+        let (val, correct, mut derivatives) = (0..TESTS_IN_A_BATCH)
             .into_par_iter()
             .map(|_| {
                 let mut io = sample();
 
                 let mut derivatives = vec![0.0; parameters.len()];
                 /// This can cause issues, but subnormals are really bad for performance
-                let val = unsafe {
+                let (val, output) = unsafe {
                     no_denormals::no_denormals(|| derivative(&io, &parameters, &mut derivatives))
                 };
-                (val, derivatives)
+                let category = io[INPUTS] as usize;
+                let correct;
+                if output[0..10].iter().all(|x| output[category] >= *x) {
+                    correct = 1;
+                } else {
+                    correct = 0;
+                }
+
+                (val, correct, derivatives)
             })
             .reduce(
-                || (0.0, vec![0.0; parameters.len()]),
-                |(val1, deriv1), (val2, deriv2)| {
+                || (0.0, 0, vec![0.0; parameters.len()]),
+                |(val1, c1, deriv1), (val2, c2, deriv2)| {
                     (
                         val1 + val2,
+                        c1 + c2,
                         deriv1
                             .into_iter()
                             .zip(deriv2.into_iter())
@@ -118,13 +141,26 @@ pub fn run(derivative: crate::DFunc) {
             );
 
         let val = val / TESTS_IN_A_BATCH as f32;
+        let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
+
         for element in &mut derivatives {
             *element = *element / TESTS_IN_A_BATCH as f32;
         }
+        let run_dur = start_time.elapsed();
 
         if derivatives.iter().all(|x| *x == 0.0) {
             panic!("Error with Enzyme")
         }
+
+        /*if running_average < 0.1 {
+            println!("Done training");
+            return Err(());
+        }*/
+
+        if step % 1000 == 0 {
+            accuracy = test_model(normal, parameters, false);
+        }
+
         /*if !val.is_finite() {
             parameters.iter().for_each(|x| {
                 if !x.is_finite() {
@@ -134,20 +170,46 @@ pub fn run(derivative: crate::DFunc) {
             panic!("Val = {val:?}");
         }*/
 
-        let run_dur = start_time.elapsed();
-
         running_average = running_average * 0.99 + val * 0.01;
+        running_average_train_acc = running_average_train_acc * 0.95 + correct * 0.05;
 
         println!("\n");
         println!("Current cost: {val}");
         println!("Average cost: {running_average}");
+        println!("Current (approx.) accuracy: {accuracy}");
+        println!(
+            "Average training accuracy: {}",
+            running_average_train_acc * 100.0
+        );
         println!("Current parameters: {:?}...", &parameters[0..8]);
         println!("Current derivatives: {:?}...", &derivatives[0..8]);
         println!(
-            "Time to run a batch: {run_dur:?}; A single item: {:?}",
+            "Time to run a single item: {:?}; batch: {run_dur:?}",
             run_dur.div_f32(TESTS_IN_A_BATCH as f32)
         );
         println!("Current iteration: {step}");
+
+        Ok(derivatives)
+    });
+}
+
+fn adam_optimizer(mut func: impl FnMut(i32, &Vec<f32>) -> Result<Vec<f32>, ()>) {
+    let mut parameters = get_parameters();
+    let mut derivatives = vec![0.0; MODEL_PARAMS];
+    let mut velocity = vec![0.0; MODEL_PARAMS];
+    let mut variance = vec![0.0; MODEL_PARAMS];
+
+    let beta1: f32 = 0.9;
+    let beta2: f32 = 0.999;
+    let alpha = 0.01; // 0.001
+    let epsilon = 1e-8; // 1e-7
+    //let epsilon = f64::EPSILON; // 1e-7
+
+    let mut step = 1;
+    loop {
+        let Ok(derivatives) = func(step, &parameters) else {
+            break;
+        };
 
         for i in 0..parameters.len() {
             // HACK: for unused derivatives
@@ -163,35 +225,59 @@ pub fn run(derivative: crate::DFunc) {
 
             parameters[i] = parameters[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
             if parameters[i].is_nan() {
-                panic!();
+                panic!("Parameter is Nan");
             }
         }
 
         step += 1;
 
-        /*std::fs::write(
+        std::fs::write(
             "parameters.bin",
             postcard::to_allocvec(&parameters).unwrap(),
         )
-        .unwrap();*/
+        .unwrap();
     }
 }
 
-/*
-    let mut sources: Vec<String> = vec![];
-
-    for path in include_str!("../rust_code_paths").split('\n') {
-        let Ok(src) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if src.len() == 0 {
-            continue;
+fn get_parameters() -> Vec<f32> {
+    fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
+        let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
+        if params.len() != MODEL_PARAMS {
+            return Err(Box::new(std::io::Error::other("different len")));
         }
 
-        sources.push(src);
+        Ok(params)
     }
-    let ser = postcard::to_allocvec(&sources).unwrap();
-    std::fs::write("sources.bin", ser);
 
-    return;
-*/
+    load_parameters().unwrap_or_else(|_| {
+        println!("Making new parameters");
+        let mut params = vec![0.0; MODEL_PARAMS];
+        params.fill_with(|| rand::random_range(-1.0..1.0));
+
+        let (parameters, gates_to_output) = params.split_at_mut(PARAMS_PER_LAYER * LAYERS);
+        let (layers, []) = parameters.as_chunks_mut::<PARAMS_PER_LAYER>() else {
+            panic!("slice didn't have even length")
+        };
+
+        for layer in layers {
+            let (layer, _) = layer.split_at_mut(PARAMS_FOR_GATE * GATES_PER_LAYER);
+            let (chunks, []) = layer.as_chunks_mut::<PARAMS_FOR_GATE>() else {
+                panic!()
+            };
+
+            for chunk in chunks {
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    let val = rand::random_range(0.5..1.0f32).sqrt();
+                    // i % 2 == 1
+                    if i > INPUTS_TO_GATES {
+                        *c = -val;
+                    } else {
+                        *c = val;
+                    }
+                }
+            }
+        }
+
+        params
+    })
+}

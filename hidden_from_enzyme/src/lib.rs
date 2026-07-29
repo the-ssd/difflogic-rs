@@ -2,12 +2,10 @@
 #[cfg(feature = "do-stuff")]
 mod implementation;
 pub mod shared;
-use shared::*;
-
-pub type DFunc = fn(&Vec<f32>, &Vec<f32>, &mut Vec<f32>) -> f32;
+pub use shared::*;
 
 #[unsafe(no_mangle)]
-pub fn run(derivative: DFunc) {
+pub fn run(normal: Func, derivative: DFunc) {
     #[cfg(feature = "do-stuff")]
-    implementation::run(derivative)
+    implementation::run(normal, derivative)
 }
