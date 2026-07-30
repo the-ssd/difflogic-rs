@@ -4,22 +4,56 @@ use hidden_from_enzyme::shared::*;
 use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
 
 pub fn run_model(
+    io: &[IOType],
+    parameters: &[f32],
     layer_output: &mut [f32],
     layer_output2: &mut [f32],
-    io: &Vec<f32>,
-    parameters: &Vec<f32>, //parameters: ModelParameters,
-                           //dup: &ModelParametersDuplicated,
-                           //inputs: ModelInputs,
 ) -> f32 {
-    let rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
-
+    let params_rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
     let (inputs, outputs) = io.split_at(INPUTS);
 
-    let (parameters, _) = parameters.split_at(PARAMS_PER_LAYER * LAYERS);
+    return 0.0;
+    let (parameters, embeddings) = parameters.split_at(PARAMS_PER_LAYER * LAYERS);
     let (parameters, []) = parameters.as_chunks::<PARAMS_PER_LAYER>() else {
         panic!("slice didn't have even length")
     };
 
+    let (embeddings, _) = embeddings.as_chunks::<EMBEDDING_DIMENSION>();
+    let (tables, _) = embeddings.as_chunks::<PARAMS_FOR_EMBEDDING_TABLE>();
+    let embedding = tables[0];
+    let unembedding = tables[1];
+
+    let input = &embedding[inputs[0]];
+
+    let mut dists = [0.0; TEST_CASES];
+    for i in 0..dists.len() {
+        dists[i] = hamming_distance(input, &unembedding[outputs[i]]) / input.len() as f32;
+    }
+    softmax_mut(&mut dists);
+
+    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();
+
+    /*let (embeddings, unembedding) = embedding.as_chunks::<1>();
+    let (unembedding, []) =
+        embedding.as_chunks::<{ PARAMS_FOR_UNEMBEDDING / EMBEDDING_DIMENSION }>()
+    else {
+        panic!()
+    };
+
+    let embedding = &embeddings[0];
+    let unembedding = &unembedding[0];
+
+    let input = &embedding[0];
+
+    let mut dists = [0.0; { PARAMS_FOR_UNEMBEDDING / EMBEDDING_DIMENSION }];
+    for i in 0..dists.len() {
+        dists[i] = hamming_distance(input, &unembedding[i]) / input.len() as f32;
+    }
+    softmax_mut(&mut dists);
+
+    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();*/
+
+    /*let (inputs, outputs) = io.split_at(INPUTS);
     /*let (mixers, parameters) = parameters.split_at(MIXER_PARAMS_PER_LAYER * LAYERS);
     let (mix_params, []) = mixers.as_chunks::<PARAMS_FOR_MIXER>() else {
         panic!("slice didn't have even length")
@@ -35,14 +69,21 @@ pub fn run_model(
     let mut entropy = &mut (0.0, 0.0);
 
     //let mut layer_output = &mut [[0.0; BITS_IN_INT]; GATES_PER_LAYER];
-    run_layer(entropy, rng, 0, &parameters[0], layer_output, inputs);
+    run_layer(entropy, params_rng, 0, &parameters[0], layer_output, inputs);
     //dbg!(&layer_output);
     for i in 1..LAYERS {
         for (i, out) in layer_output2.iter_mut().enumerate() {
             *out = layer_output[i];
         }
 
-        run_layer(entropy, rng, i, &parameters[i], layer_output, layer_output2);
+        run_layer(
+            entropy,
+            params_rng,
+            i,
+            &parameters[i],
+            layer_output,
+            layer_output2,
+        );
     }
 
     let mut model_output = layer_output;
@@ -81,6 +122,7 @@ pub fn run_model(
     let true_category = outputs[0] as usize;
 
     -categories[true_category].ln() / -(1.0 / 10.0f32).ln()
+    */
 
     /*let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
@@ -197,10 +239,10 @@ fn vec_mul_mat<const N: usize>(a: &[f32], b: &[[f32; N]]) -> [f32; N] {
 }
 
 fn hamming_distance(a: &[f32], b: &[f32]) -> f32 {
-    // XNOR
+    // XNOR + popcnt
     a.iter()
         .zip(b.iter())
-        .map(|(a, b)| 2.0 * a * b - a - b + 1.0)
+        .map(|(a, b)| a + b - 2.0 * a * b)
         .sum()
 }
 

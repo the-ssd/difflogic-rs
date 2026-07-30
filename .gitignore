@@ -1,6 +1,6 @@
 **/target
 /dataset
-tokenizer.json
+*.json
 *.so
 *.bin
 *.bin.old

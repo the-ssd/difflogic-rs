@@ -1,13 +1,267 @@
 use rand::{
     RngExt, SeedableRng,
-    rngs::SmallRng,
+    rngs::{SmallRng, ThreadRng},
     seq::{IndexedRandom, IteratorRandom},
 };
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
+use rayon::{
+    iter::{
+        IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
+        IntoParallelRefMutIterator, ParallelIterator,
+    },
+    slice::ParallelSliceMut,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::shared::*;
 use std::{error::Error, path::PathBuf, thread::Thread, time::Instant};
 
+pub struct Runner {
+    run_model: crate::Func,
+    derivative: crate::DFunc,
+
+    running_average: f32,
+    running_average_train_acc: f32,
+    accuracy: f32,
+    start_time: Instant,
+
+    parameters: Vec<f32>,
+    derivatives: Vec<(Vec<f32>, Vec<IOType>, [Vec<f32>; 4])>,
+}
+
+impl Runner {
+    pub fn run(run_model: crate::Func, derivative: crate::DFunc) {
+        Runner {
+            run_model,
+            derivative,
+
+            running_average: 1.0,
+            running_average_train_acc: (1.0 / 256.0),
+            accuracy: 0.0,
+            start_time: Instant::now(),
+
+            parameters: get_parameters(),
+            derivatives: vec![
+                (
+                    vec![0.0; MODEL_PARAMS],
+                    vec![0.0 as _; INPUTS + OUTPUTS],
+                    [
+                        vec![0.0; GATES_PER_LAYER],
+                        vec![0.0; GATES_PER_LAYER],
+                        vec![0.0; GATES_PER_LAYER],
+                        vec![0.0; GATES_PER_LAYER]
+                    ]
+                );
+                TESTS_IN_A_BATCH
+            ],
+        }
+        .adam_optimizer();
+    }
+
+    pub fn derivatives(&mut self, step: i32) {
+        let start_time = Instant::now();
+
+        self.derivatives
+            .par_iter_mut()
+            .for_each(|(derivatives, io, tmp_storage)| {
+                let (input, output) = io.split_at_mut(INPUTS);
+
+                // TODO: don't allocate a vec here
+                let mut output_indices = (0..VOCAB_SIZE).sample(&mut rand::rng(), TEST_CASES);
+
+                input[0] = output_indices[0];
+                output.copy_from_slice(&output_indices);
+                //let start = Instant::now();
+                let val = (self.derivative)(&io, &self.parameters, derivatives, tmp_storage);
+                //dbg!(start.elapsed());
+            });
+        let run_dur = start_time.elapsed();
+
+        // Sum elements from all vectors and put them into the first
+        let (first, others) = self.derivatives.split_at_mut(1);
+        let first = &mut first[0];
+
+        const CHUNK: usize = 64;
+        first
+            .0
+            .par_chunks_exact_mut(CHUNK)
+            .enumerate()
+            .for_each(|(i, first)| {
+                for (other, _, _) in others.iter() {
+                    let other = &other[i * CHUNK..(i + 1) * CHUNK];
+
+                    for i in 0..first.len() {
+                        first[i] += other[i];
+                    }
+                }
+            });
+        /*first.0.par_iter_mut().enumerate().for_each(|(i, x)| {
+            let mut sum = *x;
+            for j in others.iter() {
+                sum += j.0[i];
+            }
+            // *x += others.iter().map(|x| x.0[i]).sum::<f32>();
+            *x = sum / TESTS_IN_A_BATCH as f32;
+        })*/
+
+        /*
+        .reduce(
+            || (0.0, 0, vec![0.0; MODEL_PARAMS]),
+            |(val1, c1, deriv1), (val2, c2, deriv2)| {
+                (
+                    val1 + val2,
+                    c1 + c2,
+                    deriv1
+                        .into_iter()
+                        .zip(deriv2.into_iter())
+                        .map(|(a, b)| a + b)
+                        .collect(),
+                )
+            },
+        );
+         */
+
+        /*let val = val / TESTS_IN_A_BATCH as f32;
+        let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
+
+        for element in &mut derivatives {
+            *element = *element / TESTS_IN_A_BATCH as f32;
+        }*/
+
+        /*if derivatives.iter().all(|x| *x == 0.0) {
+            panic!("Error with Enzyme")
+        }*/
+
+        /*if running_average < 0.1 {
+            println!("Done training");
+            return Err(());
+        }*/
+
+        /*if step % 1000 == 0 {
+            self.accuracy = test_model(normal, parameters, false);
+        }*/
+
+        /*if !val.is_finite() {
+            parameters.iter().for_each(|x| {
+                if !x.is_finite() {
+                    println!("Found error in parameters")
+                }
+            });
+            panic!("Val = {val:?}");
+        }*/
+
+        /*self.running_average = self.running_average * 0.99 + val * 0.01;
+        self.running_average_train_acc = self.running_average_train_acc * 0.95 + correct * 0.05;
+
+        println!("\n");
+        println!("Current cost: {val}");
+        println!("Average cost: {}", self.running_average);
+        println!(
+            "Average training accuracy: {}",
+            self.running_average_train_acc * 100.0
+        );
+        println!("Current parameters: {:?}...", &self.parameters[0..8]);
+        println!("Current derivatives: {:?}...", &derivatives[0..8]);*/
+
+        println!("End to End time: {:?}", self.start_time.elapsed());
+        self.start_time = Instant::now();
+        println!(
+            "Time to run a single item: {:?}; batch: {run_dur:?}",
+            run_dur.div_f32(TESTS_IN_A_BATCH as f32)
+        );
+        println!("Current iteration: {step}");
+    }
+
+    pub fn adam_optimizer(&mut self) {
+        let mut velocity = vec![0.0; MODEL_PARAMS];
+        let mut variance = vec![0.0; MODEL_PARAMS];
+
+        let beta1: f32 = 0.9;
+        let beta2: f32 = 0.999;
+        let alpha = 0.01; // 0.001
+        let epsilon = 1e-8; // 1e-7
+        //let epsilon = f64::EPSILON; // 1e-7
+
+        println!("Starting...");
+        let mut step = 1;
+        loop {
+            self.derivatives(step);
+            let derivatives = &self.derivatives[0].0;
+
+            /*self.parameters
+            .par_iter_mut()
+            .zip(velocity.par_iter_mut())
+            .zip(variance.par_iter_mut())
+            .enumerate()
+            .for_each(|(i, ((parameter, velocity), variance))| {
+                let derivative: f32 = self.derivatives.iter().map(|x| x.0[i]).sum::<f32>();
+
+                if derivative != 0.0 {
+                    *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
+                    *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
+
+                    let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
+                    let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
+
+                    *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * alpha;
+                    if parameter.is_nan() {
+                        panic!("Parameter is Nan");
+                    }
+                }
+            });*/
+
+            (0..MODEL_PARAMS)
+                .into_par_iter()
+                .zip(self.parameters.par_iter_mut())
+                .zip(derivatives.par_iter())
+                .zip(velocity.par_iter_mut())
+                .zip(variance.par_iter_mut())
+                .for_each(|(((((i, parameter), derivative)), velocity), variance)| {
+                    if *derivative != 0.0 {
+                        *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
+                        *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
+
+                        let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
+                        let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
+
+                        *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * alpha;
+                        if parameter.is_nan() {
+                            panic!("Parameter is Nan");
+                        }
+                    }
+                });
+
+            /*for i in 0..MODEL_PARAMS {
+                let derivative: f32 = derivatives[i];
+                // HACK: for unused derivatives
+                if derivative == 0.0 {
+                    continue;
+                }
+
+                velocity[i] = velocity[i] * beta1 + derivative * (1.0 - beta1);
+                variance[i] = variance[i] * beta2 + derivative * derivative * (1.0 - beta2);
+
+                let velocity = velocity[i] / (1.0 - beta1.powi(step) + epsilon);
+                let variance = variance[i] / (1.0 - beta2.powi(step) + epsilon);
+
+                self.parameters[i] =
+                    self.parameters[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
+                if self.parameters[i].is_nan() {
+                    panic!("Parameter is Nan");
+                }
+            }*/
+
+            step += 1;
+
+            /*std::fs::write(
+                "parameters.bin",
+                postcard::to_allocvec(&parameters).unwrap(),
+            )
+            .unwrap();*/
+        }
+    }
+}
+
+/*
 pub fn sample() -> Vec<f32> {
     //let path = "dataset/CIFAR-10-images-master/train";
     let path = "dataset/mnist_png/training";
@@ -77,6 +331,7 @@ fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
             let dir = dir.sample(&mut rand::rng(), 100);
             for file in dir {
                 let io = path_to_io(file.unwrap().path(), category);
+                let mut rng = SmallRng::from_rng(&mut rand::rng());
 
                 let (_, vec) = run_model(&io, parameters);
                 let vec = &vec[0..10];
@@ -101,7 +356,6 @@ pub fn run(normal: crate::Func, derivative: crate::DFunc) {
     let mut running_average = 1.0;
     let mut running_average_train_acc = 0.1;
     let mut accuracy = 0.0;
-    println!("Starting...");
 
     adam_optimizer(|step, parameters| {
         let start_time = Instant::now();
@@ -112,6 +366,7 @@ pub fn run(normal: crate::Func, derivative: crate::DFunc) {
                 let mut io = sample();
 
                 let mut derivatives = vec![0.0; parameters.len()];
+                let mut rng = SmallRng::from_rng(&mut rand::rng());
                 /// This can cause issues, but subnormals are really bad for performance
                 let (val, output) = derivative(&io, &parameters, &mut derivatives); /*unsafe {
                 no_denormals::no_denormals(|| derivative(&io, &parameters, &mut derivatives))
@@ -206,6 +461,7 @@ fn adam_optimizer(mut func: impl FnMut(i32, &Vec<f32>) -> Result<Vec<f32>, ()>) 
     let epsilon = 1e-8; // 1e-7
     //let epsilon = f64::EPSILON; // 1e-7
 
+    println!("Starting...");
     let mut step = 1;
     loop {
         let Ok(derivatives) = func(step, &parameters) else {
@@ -239,7 +495,7 @@ fn adam_optimizer(mut func: impl FnMut(i32, &Vec<f32>) -> Result<Vec<f32>, ()>) 
         .unwrap();*/
     }
 }
-
+*/
 fn get_parameters() -> Vec<f32> {
     fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
         let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
@@ -253,7 +509,7 @@ fn get_parameters() -> Vec<f32> {
     load_parameters().unwrap_or_else(|_| {
         println!("Making new parameters");
         let mut params = vec![0.0; MODEL_PARAMS];
-        params.fill_with(|| rand::random_range(-1.0..1.0));
+        params.fill_with(|| rand::random_range(0.0..1.0));
 
         let (parameters, gates_to_output) = params.split_at_mut(PARAMS_PER_LAYER * LAYERS);
         let (layers, []) = parameters.as_chunks_mut::<PARAMS_PER_LAYER>() else {

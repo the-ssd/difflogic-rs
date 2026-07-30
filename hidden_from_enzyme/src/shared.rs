@@ -1,12 +1,15 @@
-pub type DFunc = fn(&Vec<f32>, &Vec<f32>, &mut Vec<f32>) -> (f32, Vec<f32>);
-pub type Func = fn(&Vec<f32>, &Vec<f32>) -> (f32, Vec<f32>);
-pub const TESTS_IN_A_BATCH: usize = 16; // 8 when training LLM
+use rand::rngs::SmallRng;
 
-pub const INPUTS: usize = 28 * 28 * 2; // CIFAR-10 1024 * 3
-pub const OUTPUTS: usize = 1;
+pub type DFunc = fn(&[IOType], &[f32], &mut [f32], &mut [Vec<f32>; 4]) -> f32;
+pub type Func = fn(&[IOType], &[f32], &mut [f32], &mut [f32]) -> f32;
+pub const TESTS_IN_A_BATCH: usize = 8;
 
-pub const LAYERS: usize = 6 / 2;
-pub const GATES_PER_LAYER: usize = 2usize.pow(12) / 2;
+pub type IOType = usize;
+pub const INPUTS: usize = CONTEXT_LENGTH; // CIFAR-10 1024 * 3
+pub const OUTPUTS: usize = TEST_CASES;
+
+pub const LAYERS: usize = 0;
+pub const GATES_PER_LAYER: usize = 2usize.pow(11);
 pub const CONNECTION_OPTIONS: usize = 1; // 95 when 2; ~88 when 1
 pub const INPUTS_TO_GATES: usize = 2;
 pub const PARAMS_FOR_GATE: usize = 2usize.pow(INPUTS_TO_GATES as u32);
@@ -14,15 +17,17 @@ pub const PARAMS_FOR_GATE: usize = 2usize.pow(INPUTS_TO_GATES as u32);
 pub const EMBEDDING_DIMENSION: usize = 512; // SmolLM-135M uses 576 
 pub const HIDDEN_DIMENSION: usize = 2048; // SmolLM-135M uses 1536
 pub const CONTEXT_LENGTH: usize = 2048; // Can be extended later/not my problem
-pub const VOCAB_SIZE: usize = 49152;
+pub const VOCAB_SIZE: usize = 32768;
 // 9:3 Q:KV
 // SmolLM-135M 30 transformer blocks
-pub const PARAMS_FOR_EMBEDDING: usize = EMBEDDING_DIMENSION * VOCAB_SIZE * 2;
+pub const PARAMS_FOR_EMBEDDING_TABLE: usize = EMBEDDING_DIMENSION * VOCAB_SIZE;
+pub const TEST_CASES: usize = 256;
 
 pub const PARAMS_PER_LAYER: usize =
     (PARAMS_FOR_GATE + CONNECTION_OPTIONS * INPUTS_TO_GATES) * GATES_PER_LAYER;
 pub const MODEL_PARAMS_PER_LAYER_NO_TRICKS: usize = PARAMS_FOR_GATE * GATES_PER_LAYER * LAYERS;
-pub const MODEL_PARAMS: usize = PARAMS_PER_LAYER * LAYERS;
+
+pub const MODEL_PARAMS: usize = PARAMS_PER_LAYER * LAYERS + PARAMS_FOR_EMBEDDING_TABLE * 2;
 
 ///////////////////////////////////////////////////////
 ////                                               ////
