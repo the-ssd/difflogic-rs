@@ -74,7 +74,6 @@ pub fn run_model(
     for category in categories.iter_mut() {
         *category /= (bits_per_category / 100) as f32;
     }
-    //let categories = softmax(categories);
     //dbg!(&categories);
     softmax_mut(&mut categories);
     model_output[0..10].copy_from_slice(&categories);
@@ -122,51 +121,87 @@ fn run_layer(
     };
     let mut alternative_connections = alternative_connections[0];
     // mix using alternative_connections
-    for i in 0..CONNECTION_OPTIONS {
+    for i in 0..INPUTS_TO_GATES {
         softmax_mut(&mut alternative_connections[i]);
     }
+    /*if layer_index == 0 {
+        dbg!(alternative_connections);
+    }*/
+    //let offset = 2usize.pow(layer_index as u32 + 1); // 82
+    //let offset = (layer_index + 1).pow(2); // 75
+    //let offset = std::f32::consts::GOLDEN_RATIO.powi(layer_index as i32) as usize; // 67
+    //let offset = (layer_index as f32).powf(std::f32::consts::GOLDEN_RATIO) as usize; // 68
+    //let offset = layer_index * 2 + 1; // 68
 
-    let offset = 2usize.pow(layer_index as u32);
-    //let offset = rng.random_range(0..inputs.len())
+    let mut offsets = &mut [0usize; INPUTS_TO_GATES * CONNECTION_OPTIONS];
 
-    for i in 0..GATES_PER_LAYER {
-        let mut tmp_gate_storage = &mut [0usize; INPUTS_TO_GATES * CONNECTION_OPTIONS];
+    /*for i in INPUTS_TO_GATES..INPUTS_TO_GATES * CONNECTION_OPTIONS {
+        offsets[i] = rng.random_range(1..inputs.len());
+    }*/
+    offsets[0] = 0;
+    offsets[1] = rng.random_range(1..inputs.len());
+    //offsets[2] = rng.random_range(1..inputs.len());
+    //offsets[3] = rng.random_range(1..inputs.len());
 
-        for i in 0..tmp_gate_storage.len() {
-            tmp_gate_storage[i] = rng.random_range(0..inputs.len());
-        }
-        //tmp_gate_storage[0] = i % inputs.len();
-        //tmp_gate_storage[1] = (i + offset) % inputs.len();
-
+    for gate_index in 0..GATES_PER_LAYER {
         let mut output = 0.0;
 
-        for j in 0..PARAMS_FOR_GATE {
+        for gate_param in 0..PARAMS_FOR_GATE {
             let mut row = 1.0;
 
             // for each bit of _i_ if it's 1 invert input to the gate
-            for bit2 in 0..INPUTS_TO_GATES {
-                let invert = (j >> bit2) & 1 == 1;
+            for bit_select in 0..INPUTS_TO_GATES {
+                let invert = (gate_param >> bit_select) & 1 == 1;
 
                 let mut input = 0.0;
 
-                // Enzyme can't compile alternative_connections[bit2][i]
-                /*for i in 0..CONNECTION_OPTIONS {
-                    let index = i * INPUTS_TO_GATES + bit2;
-                    input += inputs[tmp_gate_storage[index]] * alternative_connections[bit2][i];
-                }*/
+                for option in 0..CONNECTION_OPTIONS {
+                    let index = option * INPUTS_TO_GATES + bit_select;
+                    input += inputs[(gate_index + offsets[index]) % inputs.len()]
+                        * alternative_connections[bit_select][option];
+                }
 
                 // [bit2 * INPUTS_TO_GATES + i] i from loop 0..ALTERNATIVE_CONNECTIONS;
-                let selected_connection = bit2;
-                let input = inputs[tmp_gate_storage[selected_connection]];
+                //let selected_connection = bit2;
+                //let input = inputs[(gate_index + offsets[bit_select]) % inputs.len()];
 
                 row *= if invert { 1.0 - input } else { input };
             }
 
-            output += row * sinusoidal_estimator(gate_parameters[i][j])
+            output += row * sinusoidal_estimator(gate_parameters[gate_index][gate_param])
         }
         //assert!(output >= 0.0 && output <= 1.0, "{output}");
-        layer_output[i] = output;
+        layer_output[gate_index] = output;
     }
+}
+
+fn mat_mul_mat<const N: usize>(a: &[[f32; N]], b: &[[f32; N]]) -> [[f32; N]; N] {
+    let mut output = [[0.0; _]; _];
+
+    for i in 0..a.len() {
+        output[i] = vec_mul_mat(&a[i], b);
+    }
+
+    output
+}
+
+fn vec_mul_mat<const N: usize>(a: &[f32], b: &[[f32; N]]) -> [f32; N] {
+    let mut output = [0.0; _];
+
+    for (i, colom) in b.into_iter().enumerate() {
+        let dist = hamming_distance(a, colom);
+        output[i] = dist;
+    }
+
+    output
+}
+
+fn hamming_distance(a: &[f32], b: &[f32]) -> f32 {
+    // XNOR
+    a.iter()
+        .zip(b.iter())
+        .map(|(a, b)| 2.0 * a * b - a - b + 1.0)
+        .sum()
 }
 
 /*

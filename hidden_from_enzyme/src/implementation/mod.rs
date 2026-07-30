@@ -31,16 +31,17 @@ pub fn sample() -> Vec<f32> {
 }
 
 fn path_to_io(path: PathBuf, category: usize) -> Vec<f32> {
-    let image = image::open(path).unwrap().into_luma8(); // .into_rgb8()
-    assert_eq!(image.pixels().len(), INPUTS / 2);
+    let image = image::open(path).unwrap().into_luma8();
+    //let image = image::open(path).unwrap().into_rgb8();
+    assert_eq!(image.pixels().len(), INPUTS / 2); //  / 3
 
     let mut io = vec![0.0; INPUTS + OUTPUTS];
     let (inputs, outputs) = io.split_at_mut(INPUTS);
 
-    for (i, p) in image.pixels().enumerate() {
+    for (i, p) in image.pixels().map(|x| x.0).flatten().enumerate() {
         //for (i, p) in image.into_raw().iter().enumerate() {
-        let byte = p.0[0];
-        //let byte = *p;
+        //let byte = p.0[0];
+        let byte = p;
 
         //let thing = byte / 64;
         let on = byte > 85;
@@ -112,9 +113,9 @@ pub fn run(normal: crate::Func, derivative: crate::DFunc) {
 
                 let mut derivatives = vec![0.0; parameters.len()];
                 /// This can cause issues, but subnormals are really bad for performance
-                let (val, output) = unsafe {
-                    no_denormals::no_denormals(|| derivative(&io, &parameters, &mut derivatives))
-                };
+                let (val, output) = derivative(&io, &parameters, &mut derivatives); /*unsafe {
+                no_denormals::no_denormals(|| derivative(&io, &parameters, &mut derivatives))
+                };*/
                 let category = io[INPUTS] as usize;
                 let correct;
                 if output[0..10].iter().all(|x| output[category] >= *x) {
@@ -231,11 +232,11 @@ fn adam_optimizer(mut func: impl FnMut(i32, &Vec<f32>) -> Result<Vec<f32>, ()>) 
 
         step += 1;
 
-        std::fs::write(
+        /*std::fs::write(
             "parameters.bin",
             postcard::to_allocvec(&parameters).unwrap(),
         )
-        .unwrap();
+        .unwrap();*/
     }
 }
 
@@ -267,7 +268,7 @@ fn get_parameters() -> Vec<f32> {
 
             for chunk in chunks {
                 for (i, c) in chunk.iter_mut().enumerate() {
-                    let val = rand::random_range(0.5..1.0f32).sqrt();
+                    let val = rand::random_range(0.8..1.0f32).sqrt();
                     // i % 2 == 1
                     if i > INPUTS_TO_GATES {
                         *c = -val;
