@@ -8,7 +8,7 @@ pub type IOType = usize;
 pub const INPUTS: usize = CONTEXT_LENGTH; // CIFAR-10 1024 * 3
 pub const OUTPUTS: usize = TEST_CASES;
 
-pub const LAYERS: usize = 0;
+pub const LAYERS: usize = 8;
 pub const GATES_PER_LAYER: usize = 2usize.pow(11);
 pub const CONNECTION_OPTIONS: usize = 1; // 95 when 2; ~88 when 1
 pub const INPUTS_TO_GATES: usize = 2;
@@ -27,7 +27,8 @@ pub const PARAMS_PER_LAYER: usize =
     (PARAMS_FOR_GATE + CONNECTION_OPTIONS * INPUTS_TO_GATES) * GATES_PER_LAYER;
 pub const MODEL_PARAMS_PER_LAYER_NO_TRICKS: usize = PARAMS_FOR_GATE * GATES_PER_LAYER * LAYERS;
 
-pub const MODEL_PARAMS: usize = PARAMS_PER_LAYER * LAYERS + PARAMS_FOR_EMBEDDING_TABLE * 2;
+pub const MODEL_PARAMS_WITHOUT_EMDEBBING: usize = PARAMS_PER_LAYER * LAYERS;
+pub const MODEL_PARAMS: usize = MODEL_PARAMS_WITHOUT_EMDEBBING + PARAMS_FOR_EMBEDDING_TABLE * 2;
 
 ///////////////////////////////////////////////////////
 ////                                               ////

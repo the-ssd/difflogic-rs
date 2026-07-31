@@ -59,19 +59,23 @@ fn run_model_derivative(
 }
 
 fn main() {
+    let mut args = vec![
+        "+nightly".into(),
+        "build".into(),
+        "--release".into(),
+        "--target-dir".into(),
+        std::fs::canonicalize("hidden_from_enzyme/target")
+            .unwrap()
+            .into_string()
+            .unwrap(),
+        "--".into(),
+    ];
+    args.append(&mut std::env::args().skip(1).collect::<Vec<_>>());
+
     let status = Command::new("cargo")
         .current_dir(std::fs::canonicalize("hidden_from_enzyme").unwrap())
-        .env_remove("RUSTFLAGS")
-        .args(&[
-            "+nightly",
-            "build",
-            "--release",
-            "--target-dir",
-            &std::fs::canonicalize("hidden_from_enzyme/target")
-                .unwrap()
-                .into_string()
-                .unwrap(),
-        ])
+        .env("RUSTFLAGS", "-C target-cpu=native")
+        .args(args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

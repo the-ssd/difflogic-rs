@@ -12,16 +12,19 @@ pub fn run_model(
     let params_rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
     let (inputs, outputs) = io.split_at(INPUTS);
 
-    return 0.0;
-    let (parameters, embeddings) = parameters.split_at(PARAMS_PER_LAYER * LAYERS);
+    let (parameters, embeddings) = parameters.split_at(MODEL_PARAMS_WITHOUT_EMDEBBING);
     let (parameters, []) = parameters.as_chunks::<PARAMS_PER_LAYER>() else {
         panic!("slice didn't have even length")
     };
 
-    let (embeddings, _) = embeddings.as_chunks::<EMBEDDING_DIMENSION>();
-    let (tables, _) = embeddings.as_chunks::<PARAMS_FOR_EMBEDDING_TABLE>();
-    let embedding = tables[0];
-    let unembedding = tables[1];
+    let (embeddings, []) = embeddings.as_chunks::<EMBEDDING_DIMENSION>() else {
+        panic!("slice didn't have even length")
+    };
+    let (tables, []) = embeddings.as_chunks::<VOCAB_SIZE>() else {
+        panic!("slice didn't have even length")
+    };
+    let embedding = &tables[0];
+    let unembedding = &tables[1];
 
     let input = &embedding[inputs[0]];
 
@@ -31,7 +34,7 @@ pub fn run_model(
     }
     softmax_mut(&mut dists);
 
-    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();
+    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln() / 8.0;
 
     /*let (embeddings, unembedding) = embedding.as_chunks::<1>();
     let (unembedding, []) =

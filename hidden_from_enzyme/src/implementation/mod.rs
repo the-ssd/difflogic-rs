@@ -10,10 +10,32 @@ use rayon::{
     },
     slice::ParallelSliceMut,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 use crate::shared::*;
-use std::{error::Error, path::PathBuf, thread::Thread, time::Instant};
+use std::{error::Error, path::PathBuf, simd::i32x1, thread::Thread, time::Instant};
+
+/*
+Discretization:
+
+1 input * ALTERNATIVES then funnel shift mask
+Now for each bit we mask it, and or all of new bitvecs back into 1
+now we have 2 bitvecs. First from prev layer and second we just made.
+
+each pair of bit corecponds to a gate.
+
+both inputs go though not. Then:
+let not_a = !a;
+let not_b = !b;
+
+(not_a & not_b & lut[0]) |
+(not_a &     b & lut[1]) |
+(    a & not_b & lut[2]) |
+(    a &     b & lut[3])
+
+This is equivalent to how gates are computed during training.
+
+*/
 
 pub struct Runner {
     run_model: crate::Func,
@@ -60,40 +82,30 @@ impl Runner {
     pub fn derivatives(&mut self, step: i32) {
         let start_time = Instant::now();
 
-        self.derivatives
+        let val = self
+            .derivatives
             .par_iter_mut()
-            .for_each(|(derivatives, io, tmp_storage)| {
+            .map(|(derivatives, io, tmp_storage)| {
                 let (input, output) = io.split_at_mut(INPUTS);
 
                 // TODO: don't allocate a vec here
                 let mut output_indices = (0..VOCAB_SIZE).sample(&mut rand::rng(), TEST_CASES);
 
-                input[0] = output_indices[0];
+                for input in input.iter_mut() {
+                    *input = output_indices[0];
+                }
+
                 output.copy_from_slice(&output_indices);
                 //let start = Instant::now();
                 let val = (self.derivative)(&io, &self.parameters, derivatives, tmp_storage);
                 //dbg!(start.elapsed());
-            });
+                val
+            })
+            .reduce_with(|a, b| a + b)
+            .unwrap();
         let run_dur = start_time.elapsed();
 
         // Sum elements from all vectors and put them into the first
-        let (first, others) = self.derivatives.split_at_mut(1);
-        let first = &mut first[0];
-
-        const CHUNK: usize = 64;
-        first
-            .0
-            .par_chunks_exact_mut(CHUNK)
-            .enumerate()
-            .for_each(|(i, first)| {
-                for (other, _, _) in others.iter() {
-                    let other = &other[i * CHUNK..(i + 1) * CHUNK];
-
-                    for i in 0..first.len() {
-                        first[i] += other[i];
-                    }
-                }
-            });
         /*first.0.par_iter_mut().enumerate().for_each(|(i, x)| {
             let mut sum = *x;
             for j in others.iter() {
@@ -149,8 +161,8 @@ impl Runner {
             panic!("Val = {val:?}");
         }*/
 
-        /*self.running_average = self.running_average * 0.99 + val * 0.01;
-        self.running_average_train_acc = self.running_average_train_acc * 0.95 + correct * 0.05;
+        self.running_average = self.running_average * 0.99 + val * 0.01;
+        //self.running_average_train_acc = self.running_average_train_acc * 0.95 + correct * 0.05;
 
         println!("\n");
         println!("Current cost: {val}");
@@ -160,8 +172,7 @@ impl Runner {
             self.running_average_train_acc * 100.0
         );
         println!("Current parameters: {:?}...", &self.parameters[0..8]);
-        println!("Current derivatives: {:?}...", &derivatives[0..8]);*/
-
+        //println!("Current derivatives: {:?}...", &derivatives[0..8]);
         println!("End to End time: {:?}", self.start_time.elapsed());
         self.start_time = Instant::now();
         println!(
@@ -175,82 +186,107 @@ impl Runner {
         let mut velocity = vec![0.0; MODEL_PARAMS];
         let mut variance = vec![0.0; MODEL_PARAMS];
 
+        let mut table_indices = vec![0; (INPUTS + OUTPUTS) * TESTS_IN_A_BATCH];
+
         let beta1: f32 = 0.9;
         let beta2: f32 = 0.999;
         let alpha = 0.01; // 0.001
         let epsilon = 1e-8; // 1e-7
         //let epsilon = f64::EPSILON; // 1e-7
+        let mut step = 0;
+
+        let adam_step = |parameter: &mut f32,
+                         derivative: &f32,
+                         velocity: &mut f32,
+                         variance: &mut f32,
+                         step: i32| {
+            if *derivative != 0.0 {
+                *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
+                *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
+
+                let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
+                let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
+
+                *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * alpha;
+                if parameter.is_nan() {
+                    panic!("Parameter is Nan");
+                }
+            }
+        };
 
         println!("Starting...");
-        let mut step = 1;
         loop {
+            step += 1;
             self.derivatives(step);
-            let derivatives = &self.derivatives[0].0;
 
-            /*self.parameters
-            .par_iter_mut()
-            .zip(velocity.par_iter_mut())
-            .zip(variance.par_iter_mut())
-            .enumerate()
-            .for_each(|(i, ((parameter, velocity), variance))| {
-                let derivative: f32 = self.derivatives.iter().map(|x| x.0[i]).sum::<f32>();
+            table_indices.clear();
 
-                if derivative != 0.0 {
-                    *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
-                    *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
+            for (i, deriv) in self.derivatives.iter().enumerate() {
+                let (inputs, outputs) = deriv.1.split_at(INPUTS);
 
-                    let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
-                    let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
+                for input in inputs {
+                    table_indices.push(*input);
+                }
+                for output in outputs {
+                    table_indices.push(*output + VOCAB_SIZE);
+                }
+            }
+            table_indices.sort();
+            table_indices.dedup();
 
-                    *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * alpha;
-                    if parameter.is_nan() {
-                        panic!("Parameter is Nan");
+            for i in &table_indices {
+                let start = i * EMBEDDING_DIMENSION + MODEL_PARAMS_WITHOUT_EMDEBBING;
+                let end = (i + 1) * EMBEDDING_DIMENSION + MODEL_PARAMS_WITHOUT_EMDEBBING;
+                //dbg!(i);
+
+                let mut derivatives = [0.0; EMBEDDING_DIMENSION];
+                for ((deriv, _, _)) in self.derivatives.iter() {
+                    for i in 0..EMBEDDING_DIMENSION {
+                        derivatives[i] += deriv[start + i];
                     }
                 }
-            });*/
 
-            (0..MODEL_PARAMS)
+                let param = &mut self.parameters[start..end];
+                let vel = &mut velocity[start..end];
+                let var = &mut variance[start..end];
+                for i in 0..EMBEDDING_DIMENSION {
+                    adam_step(
+                        &mut param[i],
+                        &derivatives[i],
+                        &mut vel[i],
+                        &mut var[i],
+                        step,
+                    );
+                }
+            }
+
+            let (first, others) = self.derivatives.split_at_mut(1);
+            let first = &mut first[0];
+
+            const CHUNK: usize = 64;
+            first.0[..MODEL_PARAMS_WITHOUT_EMDEBBING]
+                .par_chunks_exact_mut(CHUNK)
+                .enumerate()
+                .for_each(|(i, first)| {
+                    for (other, _, _) in others.iter() {
+                        let other = &other[i * CHUNK..(i + 1) * CHUNK];
+
+                        for i in 0..first.len() {
+                            first[i] += other[i];
+                        }
+                    }
+                });
+            let derivatives = &self.derivatives[0].0;
+
+            (0..MODEL_PARAMS_WITHOUT_EMDEBBING)
                 .into_par_iter()
                 .zip(self.parameters.par_iter_mut())
                 .zip(derivatives.par_iter())
                 .zip(velocity.par_iter_mut())
                 .zip(variance.par_iter_mut())
-                .for_each(|(((((i, parameter), derivative)), velocity), variance)| {
-                    if *derivative != 0.0 {
-                        *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
-                        *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
-
-                        let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
-                        let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
-
-                        *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * alpha;
-                        if parameter.is_nan() {
-                            panic!("Parameter is Nan");
-                        }
-                    }
+                .for_each(|(((((_, parameter), derivative)), velocity), variance)| {
+                    adam_step(parameter, derivative, velocity, variance, step)
                 });
-
-            /*for i in 0..MODEL_PARAMS {
-                let derivative: f32 = derivatives[i];
-                // HACK: for unused derivatives
-                if derivative == 0.0 {
-                    continue;
-                }
-
-                velocity[i] = velocity[i] * beta1 + derivative * (1.0 - beta1);
-                variance[i] = variance[i] * beta2 + derivative * derivative * (1.0 - beta2);
-
-                let velocity = velocity[i] / (1.0 - beta1.powi(step) + epsilon);
-                let variance = variance[i] / (1.0 - beta2.powi(step) + epsilon);
-
-                self.parameters[i] =
-                    self.parameters[i] - (velocity / (variance.sqrt() + epsilon)) * alpha;
-                if self.parameters[i].is_nan() {
-                    panic!("Parameter is Nan");
-                }
-            }*/
-
-            step += 1;
 
             /*std::fs::write(
                 "parameters.bin",
