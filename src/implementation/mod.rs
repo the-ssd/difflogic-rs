@@ -17,7 +17,7 @@ pub fn run_model(
         panic!("slice didn't have even length")
     };
 
-    let (embeddings, []) = embeddings.as_chunks::<EMBEDDING_DIMENSION>() else {
+    /*let (embeddings, []) = embeddings.as_chunks::<EMBEDDING_DIMENSION>() else {
         panic!("slice didn't have even length")
     };
     let (tables, []) = embeddings.as_chunks::<VOCAB_SIZE>() else {
@@ -34,40 +34,9 @@ pub fn run_model(
     }
     softmax_mut(&mut dists);
 
-    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln() / 8.0;
+    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln() / 8.0;*/
 
-    /*let (embeddings, unembedding) = embedding.as_chunks::<1>();
-    let (unembedding, []) =
-        embedding.as_chunks::<{ PARAMS_FOR_UNEMBEDDING / EMBEDDING_DIMENSION }>()
-    else {
-        panic!()
-    };
-
-    let embedding = &embeddings[0];
-    let unembedding = &unembedding[0];
-
-    let input = &embedding[0];
-
-    let mut dists = [0.0; { PARAMS_FOR_UNEMBEDDING / EMBEDDING_DIMENSION }];
-    for i in 0..dists.len() {
-        dists[i] = hamming_distance(input, &unembedding[i]) / input.len() as f32;
-    }
-    softmax_mut(&mut dists);
-
-    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();*/
-
-    /*let (inputs, outputs) = io.split_at(INPUTS);
-    /*let (mixers, parameters) = parameters.split_at(MIXER_PARAMS_PER_LAYER * LAYERS);
-    let (mix_params, []) = mixers.as_chunks::<PARAMS_FOR_MIXER>() else {
-        panic!("slice didn't have even length")
-    };
-
-    let (mix_params, []) = mix_params.as_chunks::<{ MIXER_PARAMS_PER_LAYER / PARAMS_FOR_MIXER }>()
-    else {
-        panic!("slice didn't have even length {:?}", mix_params.len())
-    };
-
-    */
+    let (inputs, outputs) = io.split_at(INPUTS);
 
     let mut entropy = &mut (0.0, 0.0);
 
@@ -125,7 +94,6 @@ pub fn run_model(
     let true_category = outputs[0] as usize;
 
     -categories[true_category].ln() / -(1.0 / 10.0f32).ln()
-    */
 
     /*let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {

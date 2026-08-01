@@ -11,6 +11,7 @@ use rayon::{
     slice::ParallelSliceMut,
 };
 use serde::{Deserialize, Serialize, de};
+use tokenizers::{AddedToken, AddedVocabulary, Tokenizer};
 
 use crate::shared::*;
 use std::{error::Error, path::PathBuf, simd::i32x1, thread::Thread, time::Instant};
@@ -48,10 +49,62 @@ pub struct Runner {
 
     parameters: Vec<f32>,
     derivatives: Vec<(Vec<f32>, Vec<IOType>, [Vec<f32>; 4])>,
+
+    tokenizer: Tokenizer,
 }
 
 impl Runner {
     pub fn run(run_model: crate::Func, derivative: crate::DFunc) {
+        let mut tokenizer = Tokenizer::from_file("tokenizer.json").unwrap();
+        tokenizer.add_special_tokens(
+            [
+                "<|pad|>",
+                ">>ABSTRACT<<",
+                ">>INTRODUCTION<<",
+                ">>SUMMARY<<",
+                ">>COMMENT<<",
+                ">>ANSWER<<",
+                ">>QUESTION<<",
+                ">>DOMAIN<<",
+                ">>PREFIX<<",
+                ">>SUFFIX<<",
+                ">>MIDDLE<<",
+                "<|finetune_right_pad_id|>",
+                "<|start_header_id|>",
+                "<|end_header_id|>",
+                "<|eom_id|>",
+                "<|eot_id|>",
+                "<|begin_of_text|>",
+                ">>TITLE<<",
+                "<tool_response>",
+                "</tool_response>",
+                "<tool_call>",
+                "</tool_call>",
+                "<schema>",
+                "</schema>",
+                "<scratch_pad>",
+                "</scratch_pad>",
+                "<think>",
+                "</think>",
+                "<explanation>",
+                "</explanation>",
+                "<file_sep>",
+                "<repo_name>",
+                "<|im_end|>",
+                "<|im_start|>",
+                ">>UNUSED_119<<",
+                ">>UNUSED_120<<",
+                "<|system|>",
+            ]
+            .into_iter()
+            .map(|x| AddedToken::from(x, true)),
+        );
+        assert_eq!(tokenizer.get_vocab_size(false), VOCAB_SIZE);
+        // "<|begin_of_text|>",
+        // "<|end_of_text|>",
+        // "<|pad|>",
+
+        //tokenizer.with_added_vocabulary(AddedVocabulary::new());
         Runner {
             run_model,
             derivative,
@@ -75,6 +128,8 @@ impl Runner {
                 );
                 TESTS_IN_A_BATCH
             ],
+
+            tokenizer,
         }
         .adam_optimizer();
     }
@@ -86,16 +141,16 @@ impl Runner {
             .derivatives
             .par_iter_mut()
             .map(|(derivatives, io, tmp_storage)| {
-                let (input, output) = io.split_at_mut(INPUTS);
-
+                //let (input, output) = io.split_at_mut(INPUTS);
+                let io = sample();
                 // TODO: don't allocate a vec here
-                let mut output_indices = (0..VOCAB_SIZE).sample(&mut rand::rng(), TEST_CASES);
+                /*let mut output_indices = (0..VOCAB_SIZE).sample(&mut rand::rng(), TEST_CASES);
 
                 for input in input.iter_mut() {
                     *input = output_indices[0];
                 }
 
-                output.copy_from_slice(&output_indices);
+                output.copy_from_slice(&output_indices);*/
                 //let start = Instant::now();
                 let val = (self.derivative)(&io, &self.parameters, derivatives, tmp_storage);
                 //dbg!(start.elapsed());
@@ -132,34 +187,16 @@ impl Runner {
         );
          */
 
-        /*let val = val / TESTS_IN_A_BATCH as f32;
-        let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
-
-        for element in &mut derivatives {
-            *element = *element / TESTS_IN_A_BATCH as f32;
-        }*/
+        let val = val / TESTS_IN_A_BATCH as f32;
+        //let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
 
         /*if derivatives.iter().all(|x| *x == 0.0) {
             panic!("Error with Enzyme")
         }*/
 
-        /*if running_average < 0.1 {
-            println!("Done training");
-            return Err(());
-        }*/
-
-        /*if step % 1000 == 0 {
-            self.accuracy = test_model(normal, parameters, false);
-        }*/
-
-        /*if !val.is_finite() {
-            parameters.iter().for_each(|x| {
-                if !x.is_finite() {
-                    println!("Found error in parameters")
-                }
-            });
-            panic!("Val = {val:?}");
-        }*/
+        if step % 1000 == 0 {
+            self.accuracy = test_model(self.run_model, &self.parameters, false);
+        }
 
         self.running_average = self.running_average * 0.99 + val * 0.01;
         //self.running_average_train_acc = self.running_average_train_acc * 0.95 + correct * 0.05;
@@ -167,11 +204,12 @@ impl Runner {
         println!("\n");
         println!("Current cost: {val}");
         println!("Average cost: {}", self.running_average);
-        println!(
+        println!("Current accuracy: {}", self.accuracy);
+        /*println!(
             "Average training accuracy: {}",
             self.running_average_train_acc * 100.0
-        );
-        println!("Current parameters: {:?}...", &self.parameters[0..8]);
+        );*/
+        //println!("Current parameters: {:?}...", &self.parameters[0..8]);
         //println!("Current derivatives: {:?}...", &derivatives[0..8]);
         println!("End to End time: {:?}", self.start_time.elapsed());
         self.start_time = Instant::now();
@@ -219,7 +257,7 @@ impl Runner {
             step += 1;
             self.derivatives(step);
 
-            table_indices.clear();
+            /*table_indices.clear();
 
             for (i, deriv) in self.derivatives.iter().enumerate() {
                 let (inputs, outputs) = deriv.1.split_at(INPUTS);
@@ -258,7 +296,7 @@ impl Runner {
                         step,
                     );
                 }
-            }
+            }*/
 
             let (first, others) = self.derivatives.split_at_mut(1);
             let first = &mut first[0];
@@ -297,7 +335,6 @@ impl Runner {
     }
 }
 
-/*
 pub fn sample() -> Vec<f32> {
     //let path = "dataset/CIFAR-10-images-master/train";
     let path = "dataset/mnist_png/training";
@@ -339,6 +376,7 @@ fn path_to_io(path: PathBuf, category: usize) -> Vec<f32> {
         let input = if on { 1.0 } else { 0.0 };
         let input2 = if on2 { 1.0 } else { 0.0 };
 
+        //inputs[i] = input;
         inputs[i * 2 + 0] = input;
         inputs[i * 2 + 1] = input2;
     }
@@ -363,13 +401,16 @@ fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
             let mut correct = 0;
             let mut total = 0;
             assert!(all == false);
+            let mut tmp_storage = vec![0.0; GATES_PER_LAYER];
+            let mut tmp_storage2 = vec![0.0; GATES_PER_LAYER];
 
             let dir = dir.sample(&mut rand::rng(), 100);
             for file in dir {
                 let io = path_to_io(file.unwrap().path(), category);
                 let mut rng = SmallRng::from_rng(&mut rand::rng());
 
-                let (_, vec) = run_model(&io, parameters);
+                let _ = run_model(&io, parameters, &mut tmp_storage, &mut tmp_storage2);
+                let vec = &tmp_storage;
                 let vec = &vec[0..10];
 
                 if vec.iter().all(|x| vec[category] >= *x) {
@@ -384,7 +425,7 @@ fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
     accuracy
 }
 
-pub fn run(normal: crate::Func, derivative: crate::DFunc) {
+/*pub fn run(normal: crate::Func, derivative: crate::DFunc) {
     /*let mut token_embeddings: Vec<[f32; FEATURES_PER_TOKEN]> = vec![[0.0; _]; VOCAB_SIZE];
     token_embeddings.fill_with(rand::random);*/
 
