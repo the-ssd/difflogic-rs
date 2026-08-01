@@ -9,7 +9,7 @@ pub const INPUTS: usize = 28 * 28 * 2; // CIFAR-10 1024 * 3; CONTEXT_LENGTH
 pub const OUTPUTS: usize = 1; //TEST_CASES;
 
 pub const LAYERS: usize = 4;
-pub const GATES_PER_LAYER: usize = 2usize.pow(11);
+pub const GATES_PER_LAYER: usize = 2usize.pow(10);
 pub const CONNECTION_OPTIONS: usize = 1; // 95 when 2; ~88 when 1
 pub const INPUTS_TO_GATES: usize = 2;
 pub const PARAMS_FOR_GATE: usize = 2usize.pow(INPUTS_TO_GATES as u32);
