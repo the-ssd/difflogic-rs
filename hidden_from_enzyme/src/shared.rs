@@ -1,28 +1,31 @@
-use rand::rngs::SmallRng;
+use rand::{distr::weighted::WeightedIndex, rngs::SmallRng};
 
-pub type DFunc = fn(&[IOType], &[f32], &mut [f32], &mut [Vec<f32>; 4]) -> f32;
-pub type Func = fn(&[IOType], &[f32], &mut [f32], &mut [f32]) -> f32;
+pub type DFunc =
+    fn(&[IOType], &[f32], &mut [f32], &mut [Vec<f32>; 4], &(Vec<f32>, WeightedIndex<f32>)) -> f32;
+pub type Func =
+    fn(&[IOType], &[f32], &mut [f32], &mut [f32], &(Vec<f32>, WeightedIndex<f32>)) -> f32;
 pub type IOType = u32;
-pub const TESTS_IN_A_BATCH: usize = 16;
+pub const TESTS_IN_A_BATCH: usize = 8;
 pub const ADAM_ALPHA: f32 = 0.01; // 0.001
 
 pub const INPUTS: usize = CONTEXT_LENGTH; // 28 * 28 * 2; // CIFAR-10 1024 * 3; CONTEXT_LENGTH
-pub const OUTPUTS: usize = CONTEXT_LENGTH; // 1; //TEST_CASES;
+pub const OUTPUTS: usize = CONTEXT_LENGTH; //CONTEXT_LENGTH; // 1; //TEST_CASES;
 
-pub const LAYERS: usize = 4;
+pub const LAYERS: usize = 1;
 pub const GATES_PER_LAYER: usize = 2usize.pow(10);
 pub const CONNECTION_OPTIONS: usize = 1; // 95 when 2; ~88 when 1
 pub const INPUTS_TO_GATES: usize = 2;
 pub const PARAMS_FOR_GATE: usize = 2usize.pow(INPUTS_TO_GATES as u32);
 
 pub const EMBEDDING_DIMENSION: usize = 512; // SmolLM-135M uses 576 
-pub const HIDDEN_DIMENSION: usize = 2048; // SmolLM-135M uses 1536
-pub const CONTEXT_LENGTH: usize = 2048; // Can be extended later/not my problem
+pub const HIDDEN_DIMENSION: usize = 512; // SmolLM-135M uses 1536
+pub const CONTEXT_LENGTH: usize = 128;
 pub const VOCAB_SIZE: usize = 32768;
 // 9:3 Q:KV
 // SmolLM-135M 30 transformer blocks
 pub const PARAMS_FOR_EMBEDDING_TABLE: usize = EMBEDDING_DIMENSION * VOCAB_SIZE;
-pub const TEST_CASES: usize = 128;
+pub const TEST_CASES: usize = 64;
+pub const INITIAL_TEMPERATURE: f32 = 1.0;
 
 pub const PARAMS_PER_LAYER: usize =
     (PARAMS_FOR_GATE + CONNECTION_OPTIONS * INPUTS_TO_GATES) * GATES_PER_LAYER;

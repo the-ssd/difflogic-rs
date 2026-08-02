@@ -1,7 +1,12 @@
 use std::mem;
 
 use hidden_from_enzyme::shared::*;
-use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
+use rand::{
+    Rng, RngExt, SeedableRng,
+    distr::{Distribution, weighted::WeightedIndex},
+    rngs::SmallRng,
+    seq::IteratorRandom,
+};
 
 /*
 
@@ -43,13 +48,15 @@ for each row after projection
 
 */
 
-pub fn run_model(
+pub fn run_model<'a>(
     io: &[IOType],
     parameters: &[f32],
-    layer_output: &mut [f32],
-    layer_output2: &mut [f32],
+    true_rng: &mut SmallRng,
+    nce_data: &(Vec<f32>, WeightedIndex<f32>),
+    mut layer_input: &'a mut [f32],
+    mut layer_output: &'a mut [f32],
 ) -> f32 {
-    let params_rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
+    let static_rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
     let (inputs, outputs) = io.split_at(INPUTS);
 
     let (parameters, embeddings) = parameters.split_at(MODEL_PARAMS_WITHOUT_EMDEBBING);
@@ -68,16 +75,72 @@ pub fn run_model(
     let embedding = &tables[0];
     let unembedding = &tables[1];
 
-    let input = &embedding[inputs[0] as usize];
+    let (mut layer_input, _) = layer_input.as_chunks_mut::<EMBEDDING_DIMENSION>();
+    let (mut layer_output, _) = layer_output.as_chunks_mut::<EMBEDDING_DIMENSION>();
 
-    let mut dists = [0.0; TEST_CASES];
-    for i in 0..dists.len() {
-        dists[i] = hamming_distance(input, &unembedding[outputs[i] as usize]) / dists.len() as f32
-            * temperature;
+    for (i, input) in inputs.iter().enumerate() {
+        let embedding = &embedding[*input as usize];
+        for j in 0..EMBEDDING_DIMENSION {
+            layer_input[i][j] = sigmoid(embedding[j]);
+        }
     }
-    softmax_mut(&mut dists);
 
-    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();
+    for i in 0..LAYERS {
+        for i in 0..layer_input.len() {
+            layer_output[i] = layer_input[i];
+        }
+        //run_layer2(static_rng, &parameters[i], layer_output, &layer_input);
+
+        let tmp = layer_input;
+        layer_input = layer_output;
+        layer_output = tmp;
+    }
+
+    let layer_correct_output = layer_input;
+    for (i, output) in outputs.iter().enumerate() {
+        let embedding = &unembedding[*output as usize];
+        for j in 0..EMBEDDING_DIMENSION {
+            layer_correct_output[i][j] = sigmoid(embedding[j]);
+        }
+    }
+    //(0..VOCAB_SIZE).sample_fill(true_rng, &mut test_ids);
+
+    let mut total_cost = 0.0;
+    for (i, output) in layer_output[0..CONTEXT_LENGTH].iter().enumerate() {
+        let mut test_ids = [0; TEST_CASES];
+        for i in 1..TEST_CASES {
+            test_ids[i] = nce_data.1.sample(true_rng);
+        }
+
+        let correct_output = &layer_correct_output[i];
+        /*if i == 0 {
+            dbg!(
+                output[0],
+                sigmoid(embedding[inputs[0] as usize][0]),
+                correct_output[0],
+                sigmoid(unembedding[outputs[0] as usize][0]),
+                inputs[0],
+                outputs[0]
+            );
+        }*/
+
+        let mut dists = [0.0; TEST_CASES];
+
+        for i in 1..TEST_CASES {
+            dists[i] = hamming_distance(output, &unembedding[test_ids[i]]) / dists.len() as f32
+                * temperature
+                - nce_data.0[test_ids[i]];
+        }
+        dists[0] = hamming_distance(output, correct_output) / dists.len() as f32 * temperature
+            - nce_data.0[outputs[i] as usize];
+
+        softmax_mut(&mut dists);
+        total_cost -= dists[0].ln();
+    }
+
+    //dbg!(total_cost / CONTEXT_LENGTH as f32);
+    return total_cost / CONTEXT_LENGTH as f32;
+    //return -dists[0].ln(); // / -(1.0 / dists.len() as f32).ln();
 
     /*let (inputs, outputs) = io.split_at(INPUTS);
 
@@ -150,6 +213,10 @@ pub fn run_model(
     //dbg!(&model_output[0..8], entropy.0 / entropy.1, cost);
 
     cost / (OUTPUT_INTS * BITS_IN_INT / 2) as f32 //+ (entropy.0 / entropy.1) * 0.01*/
+}
+
+fn run_layer2(rng: &mut SmallRng, parameters: &[f32], layer_output: &mut [f32], inputs: &[f32]) {
+    //
 }
 
 fn run_layer(
@@ -256,7 +323,7 @@ fn hamming_distance(a: &[f32], b: &[f32]) -> f32 {
     // XNOR + popcnt
     a.iter()
         .zip(b.iter())
-        .map(|(a, b)| a + b - 2.0 * a * b)
+        .map(|(a, b)| 1.0 - (a + b - 2.0 * a * b)) // 1.0 -
         .sum()
 }
 

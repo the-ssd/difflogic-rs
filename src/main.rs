@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use hidden_from_enzyme::{DFunc, Func, shared::*};
 use libloading::{Library, Symbol};
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, distr::weighted::WeightedIndex, rngs::SmallRng};
 
 #[std::autodiff::autodiff_reverse(
     run_model_derivative_extra_args,
@@ -14,6 +14,8 @@ use rand::rngs::SmallRng;
     Duplicated,
     Const,
     Duplicated,
+    Const,
+    Const,
     Active
 )]
 fn run_model_extra_args(
@@ -21,8 +23,10 @@ fn run_model_extra_args(
     tmp_storage2: &mut [f32],
     io: &[IOType],
     parameters: &[f32],
+    rng: &mut SmallRng,
+    nce_data: &(Vec<f32>, WeightedIndex<f32>),
 ) -> f32 {
-    implementation::run_model(io, parameters, tmp_storage, tmp_storage2)
+    implementation::run_model(io, parameters, rng, nce_data, tmp_storage, tmp_storage2)
 }
 
 fn run_model(
@@ -30,8 +34,10 @@ fn run_model(
     parameters: &[f32],
     tmp_storage1: &mut [f32],
     tmp_storage2: &mut [f32],
+    nce_data: &(Vec<f32>, WeightedIndex<f32>),
 ) -> f32 {
-    run_model_extra_args(tmp_storage1, tmp_storage2, io, parameters)
+    let rng = &mut SmallRng::from_rng(&mut rand::rng());
+    run_model_extra_args(tmp_storage1, tmp_storage2, io, parameters, rng, nce_data)
 }
 
 fn run_model_derivative(
@@ -39,7 +45,9 @@ fn run_model_derivative(
     parameters: &[f32],
     derivatives: &mut [f32],
     mut tmp_storage: &mut [Vec<f32>; 4],
+    nce_data: &(Vec<f32>, WeightedIndex<f32>),
 ) -> f32 {
+    let rng = &mut SmallRng::from_rng(&mut rand::rng());
     // All of this is to stop Enzyme from analyzing our large array
     let (tmp_storage1, tmp_storage) = tmp_storage.split_at_mut(1);
     let (tmp_storage2, tmp_storage) = tmp_storage.split_at_mut(1);
@@ -54,6 +62,8 @@ fn run_model_derivative(
         io,
         parameters,
         derivatives,
+        rng,
+        nce_data,
         0.0,
     )
 }

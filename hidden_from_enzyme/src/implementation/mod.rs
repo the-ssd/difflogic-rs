@@ -1,5 +1,6 @@
 use rand::{
     RngExt, SeedableRng,
+    distr::weighted::WeightedIndex,
     rngs::{SmallRng, ThreadRng},
     seq::{IndexedRandom, IteratorRandom},
 };
@@ -42,22 +43,23 @@ pub struct Runner {
     run_model: crate::Func,
     derivative: crate::DFunc,
 
-    running_average: f32,
-    running_average_train_acc: f32,
-    lowest_average_cost: f32,
+    running_average_ppl: f32,
+    lowest_average_ppl: f32,
     start_time: Instant,
 
     parameters: Vec<f32>,
 
     tokenizer: Tokenizer,
     sources_tokenized: Vec<Vec<u32>>,
+    nce_data: (Vec<f32>, WeightedIndex<f32>),
 }
 
 impl Runner {
     pub fn run(run_model: crate::Func, derivative: crate::DFunc) {
         let mut tokenizer = Tokenizer::from_file("tokenizer.json").unwrap();
         let sources_tokenized: Vec<Vec<u32>> =
-            postcard::from_bytes(include_bytes!("../../../datasets/sources.bin")).unwrap();
+            postcard::from_bytes(include_bytes!("../../../datasets/sources_tokenized.bin"))
+                .unwrap();
         /*tokenizer.add_special_tokens(
             [
                 "<|pad|>",
@@ -102,20 +104,22 @@ impl Runner {
             .map(|x| AddedToken::from(x, true)),
         );*/
         assert_eq!(tokenizer.get_vocab_size(false), VOCAB_SIZE);
+        let nce_data =
+            postcard::from_bytes(include_bytes!("../../../datasets/nce_data.bin")).unwrap();
 
         Runner {
             run_model,
             derivative,
 
-            running_average: 1.0,
-            running_average_train_acc: (1.0 / 256.0),
-            lowest_average_cost: 1.0,
+            running_average_ppl: TEST_CASES as f32,
+            lowest_average_ppl: TEST_CASES as f32,
             start_time: Instant::now(),
 
             parameters: get_parameters(),
 
             tokenizer,
             sources_tokenized,
+            nce_data,
         }
         .adam_optimizer();
     }
@@ -125,7 +129,7 @@ impl Runner {
         io.fill(0 as _);
         let (input, output) = io.split_at_mut(INPUTS);
 
-        /*(0..VOCAB_SIZE).sample_fill(rng, output);
+        /*(0..VOCAB_SIZE as u32).sample_fill(rng, output);
 
         for input in input.iter_mut() {
             *input = output[0];
@@ -138,16 +142,13 @@ impl Runner {
         source_with_special.push(11); // end_of_text
         // 0 is padding (filled before)
 
-        /*if source_with_special.len() > CONTEXT_LENGTH {
-            let offset = rand::random_range(0..source_with_special.len() - CONTEXT_LENGTH);
-
-        }*/
-
         // TODO: add shifting the source window
         let len = CONTEXT_LENGTH.min(source_with_special.len());
         input[0..len].copy_from_slice(&source_with_special[..len]);
+        //dbg!(self.tokenizer.decode(input, false).unwrap());
         let len = (CONTEXT_LENGTH + 1).min(source_with_special.len());
         output[0..len - 1].copy_from_slice(&source_with_special[1..len]);
+        //assert_eq!(input[1], output[0]);
     }
 
     pub fn derivatives(
@@ -157,13 +158,19 @@ impl Runner {
     ) {
         let start_time = Instant::now();
 
-        let (val, correct) = derivatives
+        let (cost, correct) = derivatives
             .par_iter_mut()
             .map(|(derivatives, io, tmp_storage)| {
                 derivatives[..MODEL_PARAMS_WITHOUT_EMDEBBING].fill(0.0);
                 self.sample(io);
 
-                let val = (self.derivative)(&io, &self.parameters, derivatives, tmp_storage);
+                let val = (self.derivative)(
+                    &io,
+                    &self.parameters,
+                    derivatives,
+                    tmp_storage,
+                    &self.nce_data,
+                );
                 let (max, _) = tmp_storage[0][0..10]
                     .iter()
                     .enumerate()
@@ -178,7 +185,8 @@ impl Runner {
             .unwrap();
         let run_dur = start_time.elapsed();
 
-        let val = val / TESTS_IN_A_BATCH as f32;
+        let cost = cost / TESTS_IN_A_BATCH as f32;
+        let perplexity = cost.exp(); // / f32::exp(1.0);
         let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
 
         /*if derivatives.iter().all(|x| *x == 0.0) {
@@ -189,14 +197,15 @@ impl Runner {
             self.lowest_average_cost = test_model(self.run_model, &self.parameters, false);
         }*/
 
-        self.running_average = self.running_average * 0.99 + val * 0.01;
+        self.running_average_ppl = self.running_average_ppl * 0.99 + perplexity * 0.01;
         //self.running_average_train_acc = self.running_average_train_acc * 0.95 + correct * 0.05;
-        self.lowest_average_cost = self.lowest_average_cost.min(self.running_average);
+        self.lowest_average_ppl = self.lowest_average_ppl.min(self.running_average_ppl);
 
         println!("\n");
-        println!("Current cost: {val}");
-        println!("Average cost: {}", self.running_average);
-        println!("Lowest average cost: {}", self.lowest_average_cost);
+        //println!("Current cost: {}", cost / (TESTS_IN_A_BATCH as f32).ln());
+        println!("Current PPL: {perplexity}");
+        println!("Average PPL: {}", self.running_average_ppl);
+        println!("Lowest average PPL: {}", self.lowest_average_ppl);
         /*println!(
             "Average training accuracy: {}",
             self.running_average_train_acc * 100.0
@@ -218,10 +227,10 @@ impl Runner {
                 vec![0.0; MODEL_PARAMS],
                 vec![0.0 as _; INPUTS + OUTPUTS],
                 [
-                    vec![0.0; GATES_PER_LAYER],
-                    vec![0.0; GATES_PER_LAYER],
-                    vec![0.0; GATES_PER_LAYER],
-                    vec![0.0; GATES_PER_LAYER]
+                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
+                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
+                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
+                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH]
                 ]
             );
             TESTS_IN_A_BATCH
@@ -344,8 +353,8 @@ impl Runner {
                 });
 
             /*for i in 0..MODEL_PARAMS {
-                let derivative: f32 = self.derivatives.iter().map(|x| x.0[i]).sum::<f32>()
-                    / self.derivatives.len() as f32;
+                let derivative: f32 =
+                    derivatives.iter().map(|x| x.0[i]).sum::<f32>() / derivatives.len() as f32;
 
                 adam_step(
                     &mut self.parameters[i],
@@ -474,7 +483,7 @@ fn get_parameters() -> Vec<f32> {
         let mut params = vec![0.0; MODEL_PARAMS];
         params.fill_with(|| rand::random_range(0.0..1.0)); // Embedding table mostly
         let (temperature, parameters) = params.split_at_mut(1);
-        temperature[0] = 10.0;
+        temperature[0] = INITIAL_TEMPERATURE;
 
         let (parameters, gates_to_output) = parameters.split_at_mut(PARAMS_PER_LAYER * LAYERS);
         let (layers, []) = parameters.as_chunks_mut::<PARAMS_PER_LAYER>() else {
@@ -504,3 +513,24 @@ fn get_parameters() -> Vec<f32> {
         params
     })
 }
+
+/*
+fn build_unigram_dist(
+    sources_tokenized: &[Vec<u32>],
+) -> (Vec<f32>, rand::distr::weighted::WeightedIndex<f32>) {
+    let mut counts = vec![1.0f32; VOCAB_SIZE]; // add-1 smoothing so no zero-prob tokens
+    for source in sources_tokenized {
+        for &tok in source {
+            counts[tok as usize] += 1.0;
+        }
+    }
+    // optional: raise to 0.75 power (word2vec-style) to flatten the distribution
+    for c in counts.iter_mut() {
+        *c = c.powf(0.75);
+    }
+    let total: f32 = counts.iter().sum();
+    let log_q: Vec<f32> = counts.iter().map(|c| (c / total).ln()).collect();
+    let sampler = rand::distr::weighted::WeightedIndex::new(&counts).unwrap();
+    (log_q, sampler)
+}
+*/

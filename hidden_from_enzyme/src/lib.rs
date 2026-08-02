@@ -3,8 +3,6 @@
 #![feature(portable_simd)]
 #[cfg(feature = "do-stuff")]
 mod implementation;
-#[cfg(feature = "do-stuff")]
-mod main;
 pub mod shared;
 pub use shared::*;
 
