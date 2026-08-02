@@ -1,5 +1,7 @@
 **/target
-/dataset
+*/target
+/target
+/datasets
 *.json
 *.so
 *.bin

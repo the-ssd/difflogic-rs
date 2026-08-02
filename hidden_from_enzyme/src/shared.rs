@@ -2,11 +2,12 @@ use rand::rngs::SmallRng;
 
 pub type DFunc = fn(&[IOType], &[f32], &mut [f32], &mut [Vec<f32>; 4]) -> f32;
 pub type Func = fn(&[IOType], &[f32], &mut [f32], &mut [f32]) -> f32;
-pub type IOType = f32;
-pub const TESTS_IN_A_BATCH: usize = 8;
+pub type IOType = u32;
+pub const TESTS_IN_A_BATCH: usize = 16;
+pub const ADAM_ALPHA: f32 = 0.01; // 0.001
 
-pub const INPUTS: usize = 28 * 28 * 2; // CIFAR-10 1024 * 3; CONTEXT_LENGTH
-pub const OUTPUTS: usize = 1; //TEST_CASES;
+pub const INPUTS: usize = CONTEXT_LENGTH; // 28 * 28 * 2; // CIFAR-10 1024 * 3; CONTEXT_LENGTH
+pub const OUTPUTS: usize = CONTEXT_LENGTH; // 1; //TEST_CASES;
 
 pub const LAYERS: usize = 4;
 pub const GATES_PER_LAYER: usize = 2usize.pow(10);
@@ -21,14 +22,14 @@ pub const VOCAB_SIZE: usize = 32768;
 // 9:3 Q:KV
 // SmolLM-135M 30 transformer blocks
 pub const PARAMS_FOR_EMBEDDING_TABLE: usize = EMBEDDING_DIMENSION * VOCAB_SIZE;
-pub const TEST_CASES: usize = 256;
+pub const TEST_CASES: usize = 128;
 
 pub const PARAMS_PER_LAYER: usize =
     (PARAMS_FOR_GATE + CONNECTION_OPTIONS * INPUTS_TO_GATES) * GATES_PER_LAYER;
 pub const MODEL_PARAMS_PER_LAYER_NO_TRICKS: usize = PARAMS_FOR_GATE * GATES_PER_LAYER * LAYERS;
 
-pub const MODEL_PARAMS_WITHOUT_EMDEBBING: usize = PARAMS_PER_LAYER * LAYERS;
-pub const MODEL_PARAMS: usize = MODEL_PARAMS_WITHOUT_EMDEBBING; // + PARAMS_FOR_EMBEDDING_TABLE * 2;
+pub const MODEL_PARAMS_WITHOUT_EMDEBBING: usize = PARAMS_PER_LAYER * LAYERS + 1; // + 1 for temperature
+pub const MODEL_PARAMS: usize = MODEL_PARAMS_WITHOUT_EMDEBBING + PARAMS_FOR_EMBEDDING_TABLE * 2;
 
 ///////////////////////////////////////////////////////
 ////                                               ////

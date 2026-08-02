@@ -3,6 +3,46 @@ use std::mem;
 use hidden_from_enzyme::shared::*;
 use rand::{Rng, RngExt, SeedableRng, rngs::SmallRng};
 
+/*
+
+input => Embeddings for each token
+
+ATTENTION_SIZE = hidden dimension divided by the number of heads
+
+step 1:
+Q, K V
+size = Context window * ATTENTION_SIZE
+
+Note: This is just a liniar layer. Can be replaced with ANF maybe?
+1) Hamming distance between weights and Embedding xATTENTION_SIZE for each token
+output: Context window x ATTENTION_SIZE
+
+same for QKV
+
+2) Hamming distance between Q and K
+
+for each K 0..token_pos
+    for each Q token_pos..
+        hamming_distance(K[i], Q[j])
+
+
+softmax
+
+for each row in final attention matrix (i)
+    let token;
+    for each colom of V (j)
+        v[i][0..j] dist attention[j][0..j]
+
+Note: This is just a liniar layer. Can be replaced with ANF maybe?
+projection:
+
+each token uses the same weights
+for each row after projection
+    for waight in weights (HIDDEN_DIM size)
+    distance (row, weights[i])
+
+*/
+
 pub fn run_model(
     io: &[IOType],
     parameters: &[f32],
@@ -13,11 +53,13 @@ pub fn run_model(
     let (inputs, outputs) = io.split_at(INPUTS);
 
     let (parameters, embeddings) = parameters.split_at(MODEL_PARAMS_WITHOUT_EMDEBBING);
+    let (temperature, parameters) = parameters.split_at(1);
+    let temperature = temperature[0];
     let (parameters, []) = parameters.as_chunks::<PARAMS_PER_LAYER>() else {
         panic!("slice didn't have even length")
     };
 
-    /*let (embeddings, []) = embeddings.as_chunks::<EMBEDDING_DIMENSION>() else {
+    let (embeddings, []) = embeddings.as_chunks::<EMBEDDING_DIMENSION>() else {
         panic!("slice didn't have even length")
     };
     let (tables, []) = embeddings.as_chunks::<VOCAB_SIZE>() else {
@@ -26,17 +68,18 @@ pub fn run_model(
     let embedding = &tables[0];
     let unembedding = &tables[1];
 
-    let input = &embedding[inputs[0]];
+    let input = &embedding[inputs[0] as usize];
 
     let mut dists = [0.0; TEST_CASES];
     for i in 0..dists.len() {
-        dists[i] = hamming_distance(input, &unembedding[outputs[i]]) / input.len() as f32;
+        dists[i] = hamming_distance(input, &unembedding[outputs[i] as usize]) / dists.len() as f32
+            * temperature;
     }
     softmax_mut(&mut dists);
 
-    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln() / 8.0;*/
+    return -dists[0].ln() / -(1.0 / dists.len() as f32).ln();
 
-    let (inputs, outputs) = io.split_at(INPUTS);
+    /*let (inputs, outputs) = io.split_at(INPUTS);
 
     let mut entropy = &mut (0.0, 0.0);
 
@@ -93,7 +136,7 @@ pub fn run_model(
 
     let true_category = outputs[0] as usize;
 
-    -categories[true_category].ln() / -(1.0 / 10.0f32).ln()
+    -categories[true_category].ln() / -(1.0 / 10.0f32).ln()*/
 
     /*let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
