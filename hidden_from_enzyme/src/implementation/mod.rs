@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de};
 use tokenizers::{AddedToken, AddedVocabulary, Tokenizer};
 
 use crate::shared::*;
-use std::{error::Error, path::PathBuf, simd::i32x1, thread::Thread, time::Instant};
+use std::{error::Error, path::PathBuf, thread::Thread, time::Instant};
 
 /*
 Discretization:
@@ -43,15 +43,15 @@ pub struct Runner {
     run_model: crate::Func,
     derivative: crate::DFunc,
 
-    running_average_ppl: f32,
-    lowest_average_ppl: f32,
+    running_average_ppl: FPType,
+    lowest_average_ppl: FPType,
     start_time: Instant,
 
-    parameters: Vec<f32>,
+    parameters: Vec<FPType>,
 
     tokenizer: Tokenizer,
     sources_tokenized: Vec<Vec<u32>>,
-    nce_data: (Vec<f32>, WeightedIndex<f32>),
+    nce_data: (Vec<FPType>, WeightedIndex<f32>),
 }
 
 impl Runner {
@@ -104,22 +104,24 @@ impl Runner {
             .map(|x| AddedToken::from(x, true)),
         );*/
         assert_eq!(tokenizer.get_vocab_size(false), VOCAB_SIZE);
-        let nce_data =
+        let nce_data: (Vec<f32>, WeightedIndex<f32>) =
             postcard::from_bytes(include_bytes!("../../../datasets/nce_data.bin")).unwrap();
+
+        let log_q = nce_data.0.into_iter().map(|x| x as FPType).collect();
 
         Runner {
             run_model,
             derivative,
 
-            running_average_ppl: TEST_CASES as f32,
-            lowest_average_ppl: TEST_CASES as f32,
+            running_average_ppl: TEST_CASES as FPType,
+            lowest_average_ppl: FPType::INFINITY,
             start_time: Instant::now(),
 
             parameters: get_parameters(),
 
             tokenizer,
             sources_tokenized,
-            nce_data,
+            nce_data: (log_q, nce_data.1),
         }
         .adam_optimizer();
     }
@@ -145,16 +147,17 @@ impl Runner {
         // TODO: add shifting the source window
         let len = CONTEXT_LENGTH.min(source_with_special.len());
         input[0..len].copy_from_slice(&source_with_special[..len]);
+        output[0..len].copy_from_slice(&source_with_special[..len]);
         //dbg!(self.tokenizer.decode(input, false).unwrap());
         let len = (CONTEXT_LENGTH + 1).min(source_with_special.len());
-        output[0..len - 1].copy_from_slice(&source_with_special[1..len]);
+        //output[0..len - 1].copy_from_slice(&source_with_special[1..len]);
         //assert_eq!(input[1], output[0]);
     }
 
     pub fn derivatives(
         &mut self,
         step: i32,
-        derivatives: &mut Vec<(Vec<f32>, Vec<IOType>, [Vec<f32>; 4])>,
+        derivatives: &mut Vec<(Vec<FPType>, Vec<IOType>, [Vec<FPType>; 4])>,
     ) {
         let start_time = Instant::now();
 
@@ -164,13 +167,24 @@ impl Runner {
                 derivatives[..MODEL_PARAMS_WITHOUT_EMDEBBING].fill(0.0);
                 self.sample(io);
 
-                let val = (self.derivative)(
+                let val = unsafe {
+                    no_denormals::no_denormals(|| {
+                        (self.derivative)(
+                            &io,
+                            &self.parameters,
+                            derivatives,
+                            tmp_storage,
+                            &self.nce_data,
+                        )
+                    })
+                };
+                /*let val = (self.derivative)(
                     &io,
                     &self.parameters,
                     derivatives,
                     tmp_storage,
                     &self.nce_data,
-                );
+                );*/
                 let (max, _) = tmp_storage[0][0..10]
                     .iter()
                     .enumerate()
@@ -185,9 +199,9 @@ impl Runner {
             .unwrap();
         let run_dur = start_time.elapsed();
 
-        let cost = cost / TESTS_IN_A_BATCH as f32;
-        let perplexity = cost.exp(); // / f32::exp(1.0);
-        let correct = correct as f32 / TESTS_IN_A_BATCH as f32;
+        let cost = cost / TESTS_IN_A_BATCH as FPType;
+        let perplexity = cost.exp(); // / PFType::exp(1.0);
+        let correct = correct as FPType / TESTS_IN_A_BATCH as FPType;
 
         /*if derivatives.iter().all(|x| *x == 0.0) {
             panic!("Error with Enzyme")
@@ -202,7 +216,7 @@ impl Runner {
         self.lowest_average_ppl = self.lowest_average_ppl.min(self.running_average_ppl);
 
         println!("\n");
-        //println!("Current cost: {}", cost / (TESTS_IN_A_BATCH as f32).ln());
+        //println!("Current cost: {}", cost / (TESTS_IN_A_BATCH as PFType).ln());
         println!("Current PPL: {perplexity}");
         println!("Average PPL: {}", self.running_average_ppl);
         println!("Lowest average PPL: {}", self.lowest_average_ppl);
@@ -222,15 +236,15 @@ impl Runner {
     }
 
     pub fn adam_optimizer(&mut self) {
-        let mut derivatives: Vec<(Vec<f32>, Vec<IOType>, [Vec<f32>; 4])> = vec![
+        let mut derivatives: Vec<(Vec<FPType>, Vec<IOType>, [Vec<FPType>; 4])> = vec![
             (
                 vec![0.0; MODEL_PARAMS],
                 vec![0.0 as _; INPUTS + OUTPUTS],
                 [
-                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
-                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
-                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH],
-                    vec![0.0; EMBEDDING_DIMENSION * CONTEXT_LENGTH]
+                    vec![0.0; TMP_SIZE],
+                    vec![0.0; TMP_SIZE],
+                    vec![0.0; TMP_SIZE],
+                    vec![0.0; TMP_SIZE]
                 ]
             );
             TESTS_IN_A_BATCH
@@ -240,25 +254,34 @@ impl Runner {
 
         let mut table_indices = vec![0; (INPUTS + OUTPUTS) * TESTS_IN_A_BATCH];
 
-        let beta1: f32 = 0.9;
-        let beta2: f32 = 0.999;
-        let epsilon = 1e-8; // 1e-7
+        let beta1: FPType = 0.9;
+        let beta2: FPType = 0.999;
+        let epsilon = 1e-7; // 1e-7
         //let epsilon = f64::EPSILON; // 1e-7
         let mut step = 0;
 
-        let adam_step = |parameter: &mut f32,
-                         derivative: &f32,
-                         velocity: &mut f32,
-                         variance: &mut f32,
+        let adam_step = |parameter: &mut FPType,
+                         derivative: &FPType,
+                         velocity: &mut FPType,
+                         variance: &mut FPType,
                          step: i32| {
-            if *derivative != 0.0 {
+            if *derivative != 0.0 && !derivative.is_subnormal() {
+                if !derivative.is_finite() {
+                    panic!("Derivative is Nan");
+                }
+
                 *velocity = *velocity * beta1 + derivative * (1.0 - beta1);
                 *variance = *variance * beta2 + derivative * derivative * (1.0 - beta2);
 
                 let velocity = *velocity / (1.0 - beta1.powi(step) + epsilon);
                 let variance = *variance / (1.0 - beta2.powi(step) + epsilon);
-
-                *parameter = *parameter - (velocity / (variance.sqrt() + epsilon)) * ADAM_ALPHA;
+                //dbg!(velocity, variance);
+                *parameter = *parameter
+                    - (velocity / (variance.max(0.0).sqrt() + epsilon)).min(FPType::MIN_POSITIVE)
+                        * ADAM_ALPHA;
+                /*if (velocity / (variance.max(0.0).sqrt() + epsilon)) == 0.0 {
+                    panic!("test");
+                }*/
                 if parameter.is_nan() {
                     panic!("Parameter is Nan");
                 }
@@ -270,7 +293,7 @@ impl Runner {
             step += 1;
             self.derivatives(step, &mut derivatives);
 
-            table_indices.clear();
+            /*table_indices.clear();
 
             for (i, deriv) in derivatives.iter().enumerate() {
                 let (inputs, outputs) = deriv.1.split_at(INPUTS);
@@ -296,13 +319,13 @@ impl Runner {
                 .map(|x| &mut x.0)
                 .zip(derivatives.par_iter_mut().enumerate())
                 .for_each(|(deriv, (i, out))| {
-                    *out += deriv[start + i] / TESTS_IN_A_BATCH as f32;
+                    *out += deriv[start + i] / TESTS_IN_A_BATCH as PFType;
                     deriv[start + i] = 0.0;
                 });*/
 
                 for ((deriv, _, _)) in derivatives.iter_mut() {
                     for i in 0..EMBEDDING_DIMENSION {
-                        embedding_derivatives[i] += deriv[start + i] / TESTS_IN_A_BATCH as f32;
+                        embedding_derivatives[i] += deriv[start + i] / TESTS_IN_A_BATCH as PFType;
                         deriv[start + i] = 0.0;
                     }
                 }
@@ -319,13 +342,14 @@ impl Runner {
                         step,
                     );
                 }
-            }
+            }*/
 
             let (first, others) = derivatives.split_at_mut(1);
             let first = &mut first[0];
 
             //const CHUNK: usize = 64;
-            first.0[..MODEL_PARAMS_WITHOUT_EMDEBBING]
+            first
+                .0 //[..MODEL_PARAMS_WITHOUT_EMDEBBING]
                 //.par_chunks_exact_mut(CHUNK)
                 .par_iter_mut()
                 .enumerate()
@@ -338,11 +362,12 @@ impl Runner {
                         //    first[i] += other[i];
                         //}
                     }
-                    *first /= TESTS_IN_A_BATCH as f32;
+                    *first /= TESTS_IN_A_BATCH as FPType;
                 });
             let derivatives = &derivatives[0].0;
 
-            (0..MODEL_PARAMS_WITHOUT_EMDEBBING)
+            //(0..MODEL_PARAMS_WITHOUT_EMDEBBING)
+            (0..MODEL_PARAMS)
                 .into_par_iter()
                 .zip(self.parameters.par_iter_mut())
                 .zip(derivatives.par_iter())
@@ -353,8 +378,8 @@ impl Runner {
                 });
 
             /*for i in 0..MODEL_PARAMS {
-                let derivative: f32 =
-                    derivatives.iter().map(|x| x.0[i]).sum::<f32>() / derivatives.len() as f32;
+                let derivative: PFType =
+                    derivatives.iter().map(|x| x.0[i]).sum::<PFType>() / derivatives.len() as PFType;
 
                 adam_step(
                     &mut self.parameters[i],
@@ -377,7 +402,7 @@ impl Runner {
 }
 
 /*
-pub fn sample() -> Vec<f32> {
+pub fn sample() -> Vec<PFType> {
     //let path = "dataset/CIFAR-10-images-master/train";
     let path = "dataset/mnist_png/training";
     let mut dirs = std::fs::read_dir(path).unwrap().collect::<Vec<_>>();
@@ -399,7 +424,7 @@ pub fn sample() -> Vec<f32> {
     path_to_io(image.path(), category)
 }
 
-fn path_to_io(path: PathBuf, category: usize) -> Vec<f32> {
+fn path_to_io(path: PathBuf, category: usize) -> Vec<PFType> {
     let image = image::open(path).unwrap().into_luma8();
     //let image = image::open(path).unwrap().into_rgb8();
     assert_eq!(image.pixels().len(), INPUTS / 2); //  / 3
@@ -423,12 +448,12 @@ fn path_to_io(path: PathBuf, category: usize) -> Vec<f32> {
         inputs[i * 2 + 1] = input2;
     }
     // HACK:
-    outputs[0] = category as f32;
+    outputs[0] = category as PFType;
 
     io
 }
 
-fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
+fn test_model(run_model: crate::Func, parameters: &Vec<PFType>, all: bool) -> PFType {
     //let path = "dataset/CIFAR-10-images-master/train";
     //let path = "dataset/mnist_png/training";
     let path = "dataset/mnist_png/testing";
@@ -464,11 +489,11 @@ fn test_model(run_model: crate::Func, parameters: &Vec<f32>, all: bool) -> f32 {
             (correct, total)
         })
         .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    let accuracy = correct as f32 / total as f32 * 100.0;
+    let accuracy = correct as PFType / total as PFType * 100.0;
     accuracy
 }
 */
-fn get_parameters() -> Vec<f32> {
+fn get_parameters() -> Vec<FPType> {
     fn load_parameters() -> Result<Vec<f32>, Box<dyn Error>> {
         let params: Vec<f32> = postcard::from_bytes(&std::fs::read("parameters.bin")?)?;
         if params.len() != MODEL_PARAMS {
@@ -478,47 +503,49 @@ fn get_parameters() -> Vec<f32> {
         Ok(params)
     }
 
-    load_parameters().unwrap_or_else(|_| {
-        println!("Making new parameters");
-        let mut params = vec![0.0; MODEL_PARAMS];
-        params.fill_with(|| rand::random_range(0.0..1.0)); // Embedding table mostly
-        let (temperature, parameters) = params.split_at_mut(1);
-        temperature[0] = INITIAL_TEMPERATURE;
+    load_parameters()
+        .map(|x| x.into_iter().map(|x| x as FPType).collect())
+        .unwrap_or_else(|_| {
+            println!("Making new parameters");
+            let mut params = vec![0.0; MODEL_PARAMS];
+            params.fill_with(|| rand::random_range(0.0..1.0f32) as FPType); // Embedding table mostly
+            let (temperature, parameters) = params.split_at_mut(1);
+            temperature[0] = INITIAL_TEMPERATURE;
 
-        let (parameters, gates_to_output) = parameters.split_at_mut(PARAMS_PER_LAYER * LAYERS);
-        let (layers, []) = parameters.as_chunks_mut::<PARAMS_PER_LAYER>() else {
-            panic!("slice didn't have even length")
-        };
-
-        for layer in layers {
-            let (layer, _) = layer.split_at_mut(PARAMS_FOR_GATE * GATES_PER_LAYER);
-            let (chunks, []) = layer.as_chunks_mut::<PARAMS_FOR_GATE>() else {
-                panic!()
+            let (parameters, gates_to_output) = parameters.split_at_mut(PARAMS_PER_LAYER * LAYERS);
+            let (layers, []) = parameters.as_chunks_mut::<PARAMS_PER_LAYER>() else {
+                panic!("slice didn't have even length")
             };
 
-            for chunk in chunks {
-                for (i, c) in chunk.iter_mut().enumerate() {
-                    let val = rand::random_range(0.8..1.0f32).sqrt();
-                    // i % 2 == 1
-                    if i > INPUTS_TO_GATES {
-                        //if i % 2 == 1 {
-                        *c = -val;
-                    } else {
-                        *c = val;
+            for layer in layers {
+                let (layer, _) = layer.split_at_mut(PARAMS_FOR_GATE * GATES_PER_LAYER);
+                let (chunks, []) = layer.as_chunks_mut::<PARAMS_FOR_GATE>() else {
+                    panic!()
+                };
+
+                for chunk in chunks {
+                    for (i, c) in chunk.iter_mut().enumerate() {
+                        let val = rand::random_range(0.8..1.0f32).sqrt() as FPType;
+                        // i % 2 == 1
+                        if i > INPUTS_TO_GATES {
+                            //if i % 2 == 1 {
+                            *c = -val;
+                        } else {
+                            *c = val;
+                        }
                     }
                 }
             }
-        }
 
-        params
-    })
+            params
+        })
 }
 
 /*
 fn build_unigram_dist(
     sources_tokenized: &[Vec<u32>],
-) -> (Vec<f32>, rand::distr::weighted::WeightedIndex<f32>) {
-    let mut counts = vec![1.0f32; VOCAB_SIZE]; // add-1 smoothing so no zero-prob tokens
+) -> (Vec<PFType>, rand::distr::weighted::WeightedIndex<PFType>) {
+    let mut counts = vec![1.0PFType; VOCAB_SIZE]; // add-1 smoothing so no zero-prob tokens
     for source in sources_tokenized {
         for &tok in source {
             counts[tok as usize] += 1.0;
@@ -528,8 +555,8 @@ fn build_unigram_dist(
     for c in counts.iter_mut() {
         *c = c.powf(0.75);
     }
-    let total: f32 = counts.iter().sum();
-    let log_q: Vec<f32> = counts.iter().map(|c| (c / total).ln()).collect();
+    let total: PFType = counts.iter().sum();
+    let log_q: Vec<PFType> = counts.iter().map(|c| (c / total).ln()).collect();
     let sampler = rand::distr::weighted::WeightedIndex::new(&counts).unwrap();
     (log_q, sampler)
 }

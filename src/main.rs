@@ -1,5 +1,7 @@
 #![allow(unused)]
 #![feature(autodiff)]
+#![feature(f16)]
+#![feature(f32_from_f16)]
 mod implementation;
 
 use std::process::{Command, Stdio};
@@ -19,34 +21,34 @@ use rand::{SeedableRng, distr::weighted::WeightedIndex, rngs::SmallRng};
     Active
 )]
 fn run_model_extra_args(
-    tmp_storage: &mut [f32],
-    tmp_storage2: &mut [f32],
+    tmp_storage: &mut [FPType],
+    tmp_storage2: &mut [FPType],
     io: &[IOType],
-    parameters: &[f32],
+    parameters: &[FPType],
     rng: &mut SmallRng,
-    nce_data: &(Vec<f32>, WeightedIndex<f32>),
-) -> f32 {
+    nce_data: &(Vec<FPType>, WeightedIndex<f32>),
+) -> FPType {
     implementation::run_model(io, parameters, rng, nce_data, tmp_storage, tmp_storage2)
 }
 
 fn run_model(
     io: &[IOType],
-    parameters: &[f32],
-    tmp_storage1: &mut [f32],
-    tmp_storage2: &mut [f32],
-    nce_data: &(Vec<f32>, WeightedIndex<f32>),
-) -> f32 {
+    parameters: &[FPType],
+    tmp_storage1: &mut [FPType],
+    tmp_storage2: &mut [FPType],
+    nce_data: &(Vec<FPType>, WeightedIndex<f32>),
+) -> FPType {
     let rng = &mut SmallRng::from_rng(&mut rand::rng());
     run_model_extra_args(tmp_storage1, tmp_storage2, io, parameters, rng, nce_data)
 }
 
 fn run_model_derivative(
     io: &[IOType],
-    parameters: &[f32],
-    derivatives: &mut [f32],
-    mut tmp_storage: &mut [Vec<f32>; 4],
-    nce_data: &(Vec<f32>, WeightedIndex<f32>),
-) -> f32 {
+    parameters: &[FPType],
+    derivatives: &mut [FPType],
+    mut tmp_storage: &mut [Vec<FPType>; 4],
+    nce_data: &(Vec<FPType>, WeightedIndex<f32>),
+) -> FPType {
     let rng = &mut SmallRng::from_rng(&mut rand::rng());
     // All of this is to stop Enzyme from analyzing our large array
     let (tmp_storage1, tmp_storage) = tmp_storage.split_at_mut(1);
@@ -73,6 +75,7 @@ fn main() {
         "+nightly".into(),
         "build".into(),
         "--release".into(),
+        "--lib".into(),
         "--target-dir".into(),
         std::fs::canonicalize("hidden_from_enzyme/target")
             .unwrap()

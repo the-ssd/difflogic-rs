@@ -50,12 +50,12 @@ for each row after projection
 
 pub fn run_model<'a>(
     io: &[IOType],
-    parameters: &[f32],
+    parameters: &[FPType],
     true_rng: &mut SmallRng,
-    nce_data: &(Vec<f32>, WeightedIndex<f32>),
-    mut layer_input: &'a mut [f32],
-    mut layer_output: &'a mut [f32],
-) -> f32 {
+    nce_data: &(Vec<FPType>, WeightedIndex<f32>),
+    mut layer_input: &'a mut [FPType],
+    mut layer_output: &'a mut [FPType],
+) -> FPType {
     let static_rng = &mut rand::rngs::SmallRng::seed_from_u64(42);
     let (inputs, outputs) = io.split_at(INPUTS);
 
@@ -73,7 +73,7 @@ pub fn run_model<'a>(
         panic!("slice didn't have even length")
     };
     let embedding = &tables[0];
-    let unembedding = &tables[1];
+    let unembedding = &tables[0];
 
     let (mut layer_input, _) = layer_input.as_chunks_mut::<EMBEDDING_DIMENSION>();
     let (mut layer_output, _) = layer_output.as_chunks_mut::<EMBEDDING_DIMENSION>();
@@ -114,33 +114,26 @@ pub fn run_model<'a>(
 
         let correct_output = &layer_correct_output[i];
         /*if i == 0 {
-            dbg!(
-                output[0],
-                sigmoid(embedding[inputs[0] as usize][0]),
-                correct_output[0],
-                sigmoid(unembedding[outputs[0] as usize][0]),
-                inputs[0],
-                outputs[0]
-            );
+            dbg!(output[0], correct_output[0], inputs[0], outputs[0]);
         }*/
 
         let mut dists = [0.0; TEST_CASES];
 
         for i in 1..TEST_CASES {
-            dists[i] = hamming_distance(output, &unembedding[test_ids[i]]) / dists.len() as f32
-                * temperature
-                - nce_data.0[test_ids[i]];
+            //dbg!(nce_data.0[test_ids[i]]);
+            dists[i] = (1.0 - hamming_distance(output, &unembedding[test_ids[i]]) * temperature)
+                - nce_data.0[test_ids[i]] / 10.0; // / VOCAB_SIZE as PFType;
         }
-        dists[0] = hamming_distance(output, correct_output) / dists.len() as f32 * temperature
-            - nce_data.0[outputs[i] as usize];
+        dists[0] = (1.0 - hamming_distance(output, correct_output) * temperature)
+            - nce_data.0[outputs[i] as usize] / 10.0; // / VOCAB_SIZE as PFType;
 
         softmax_mut(&mut dists);
         total_cost -= dists[0].ln();
     }
 
-    //dbg!(total_cost / CONTEXT_LENGTH as f32);
-    return total_cost / CONTEXT_LENGTH as f32;
-    //return -dists[0].ln(); // / -(1.0 / dists.len() as f32).ln();
+    //dbg!(total_cost / CONTEXT_LENGTH as PFType);
+    return total_cost / CONTEXT_LENGTH as FPType;
+    //return -dists[0].ln(); // / -(1.0 / dists.len() as PFType).ln();
 
     /*let (inputs, outputs) = io.split_at(INPUTS);
 
@@ -165,7 +158,7 @@ pub fn run_model<'a>(
     }
 
     let mut model_output = layer_output;
-    let mut categories = [0.0f32; 10];
+    let mut categories = [0.0PFType; 10];
 
     /*for j in 0..10 {
         let mut sum = 0.0;
@@ -174,7 +167,7 @@ pub fn run_model<'a>(
             let weight = sinusoidal_estimator(weight);
             sum += out * weight;
         }
-        categories[j] = sum / model_output.len() as f32;
+        categories[j] = sum / model_output.len() as PFType;
     }*/
 
     let bits_per_category = model_output.len() / 10;
@@ -191,7 +184,7 @@ pub fn run_model<'a>(
         }
     }
     for category in categories.iter_mut() {
-        *category /= (bits_per_category / 100) as f32;
+        *category /= (bits_per_category / 100) as PFType;
     }
     //dbg!(&categories);
     softmax_mut(&mut categories);
@@ -199,7 +192,7 @@ pub fn run_model<'a>(
 
     let true_category = outputs[0] as usize;
 
-    -categories[true_category].ln() / -(1.0 / 10.0f32).ln()*/
+    -categories[true_category].ln() / -(1.0 / 10.0PFType).ln()*/
 
     /*let mut cost = 0.0;
     for i in 0..OUTPUT_INTS.min(model_output.len()) {
@@ -212,21 +205,26 @@ pub fn run_model<'a>(
 
     //dbg!(&model_output[0..8], entropy.0 / entropy.1, cost);
 
-    cost / (OUTPUT_INTS * BITS_IN_INT / 2) as f32 //+ (entropy.0 / entropy.1) * 0.01*/
+    cost / (OUTPUT_INTS * BITS_IN_INT / 2) as PFType //+ (entropy.0 / entropy.1) * 0.01*/
 }
 
-fn run_layer2(rng: &mut SmallRng, parameters: &[f32], layer_output: &mut [f32], inputs: &[f32]) {
+fn run_layer2(
+    rng: &mut SmallRng,
+    parameters: &[FPType],
+    layer_output: &mut [FPType],
+    inputs: &[FPType],
+) {
     //
 }
 
 fn run_layer(
-    entropy: &mut (f32, f32),
+    entropy: &mut (FPType, FPType),
     rng: &mut SmallRng,
     layer_index: usize,
-    parameters: &[f32],
-    layer_output: &mut [f32],
-    inputs: &[f32],
-    //mix_params: &[[f32; PARAMS_FOR_MIXER]],
+    parameters: &[FPType],
+    layer_output: &mut [FPType],
+    inputs: &[FPType],
+    //mix_params: &[[PFType; PARAMS_FOR_MIXER]],
 ) {
     let (gate_parameters, alternative_connections) =
         parameters.split_at(GATES_PER_LAYER * PARAMS_FOR_GATE);
@@ -252,8 +250,8 @@ fn run_layer(
     }*/
     //let offset = 2usize.pow(layer_index as u32 + 1); // 82
     //let offset = (layer_index + 1).pow(2); // 75
-    //let offset = std::f32::consts::GOLDEN_RATIO.powi(layer_index as i32) as usize; // 67
-    //let offset = (layer_index as f32).powf(std::f32::consts::GOLDEN_RATIO) as usize; // 68
+    //let offset = std::PFType::consts::GOLDEN_RATIO.powi(layer_index as i32) as usize; // 67
+    //let offset = (layer_index as PFType).powf(std::PFType::consts::GOLDEN_RATIO) as usize; // 68
     //let offset = layer_index * 2 + 1; // 68
 
     let mut offsets = &mut [0usize; INPUTS_TO_GATES * CONNECTION_OPTIONS];
@@ -298,7 +296,7 @@ fn run_layer(
     }
 }
 
-fn mat_mul_mat<const N: usize>(a: &[[f32; N]], b: &[[f32; N]]) -> [[f32; N]; N] {
+fn mat_mul_mat<const N: usize>(a: &[[FPType; N]], b: &[[FPType; N]]) -> [[FPType; N]; N] {
     let mut output = [[0.0; _]; _];
 
     for i in 0..a.len() {
@@ -308,7 +306,7 @@ fn mat_mul_mat<const N: usize>(a: &[[f32; N]], b: &[[f32; N]]) -> [[f32; N]; N] 
     output
 }
 
-fn vec_mul_mat<const N: usize>(a: &[f32], b: &[[f32; N]]) -> [f32; N] {
+fn vec_mul_mat<const N: usize>(a: &[FPType], b: &[[FPType; N]]) -> [FPType; N] {
     let mut output = [0.0; _];
 
     for (i, colom) in b.into_iter().enumerate() {
@@ -319,16 +317,18 @@ fn vec_mul_mat<const N: usize>(a: &[f32], b: &[[f32; N]]) -> [f32; N] {
     output
 }
 
-fn hamming_distance(a: &[f32], b: &[f32]) -> f32 {
+/// Rescaled to [0, 1]
+fn hamming_distance(a: &[FPType], b: &[FPType]) -> FPType {
     // XNOR + popcnt
     a.iter()
         .zip(b.iter())
         .map(|(a, b)| 1.0 - (a + b - 2.0 * a * b)) // 1.0 -
-        .sum()
+        .sum::<FPType>()
+        / a.len() as FPType
 }
 
 /*
-fn mix<const N: usize>(entropy: &mut (f32, f32), input: &[f32], parameters: [f32; N]) -> f32 {
+fn mix<const N: usize>(entropy: &mut (PFType, PFType), input: &[PFType], parameters: [PFType; N]) -> PFType {
     let parameters = softmax(parameters);
 
     let mut output = 0.0;
@@ -341,10 +341,10 @@ fn mix<const N: usize>(entropy: &mut (f32, f32), input: &[f32], parameters: [f32
     output
 }
 fn mix_ints<const N: usize>(
-    entropy: &mut (f32, f32),
-    input: &[[f32; BITS_IN_INT]],
-    mut parameters: [f32; N],
-) -> [f32; BITS_IN_INT] {
+    entropy: &mut (PFType, PFType),
+    input: &[[PFType; BITS_IN_INT]],
+    mut parameters: [PFType; N],
+) -> [PFType; BITS_IN_INT] {
     let (bits, mut parameters) = parameters.split_at_mut(BITS_IN_INT);
 
     softmax_mut(&mut parameters);
@@ -371,7 +371,7 @@ fn mix_ints<const N: usize>(
 }
 */
 
-fn entropy_real(input: &[f32]) -> f32 {
+fn entropy_real(input: &[FPType]) -> FPType {
     let mut entropy = 0.0;
 
     for i in input {
@@ -382,7 +382,7 @@ fn entropy_real(input: &[f32]) -> f32 {
 }
 
 // Not 100% sure this is faster
-fn entropy_like(input: &[f32]) -> f32 {
+fn entropy_like(input: &[FPType]) -> FPType {
     let mut entropy = 0.0;
 
     for i in input {
@@ -394,18 +394,18 @@ fn entropy_like(input: &[f32]) -> f32 {
     entropy
 }
 
-fn softmax<const N: usize>(input: [f32; N]) -> [f32; N] {
+fn softmax<const N: usize>(input: [FPType; N]) -> [FPType; N] {
     let max = *input
         .iter()
         .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .unwrap();
 
     let predictions = input.map(|x| (x - max).exp());
-    let sum: f32 = predictions.iter().copied().sum(); //.reduce(|a, b| a + b).unwrap();
+    let sum: FPType = predictions.iter().copied().sum(); //.reduce(|a, b| a + b).unwrap();
     predictions.map(|x| x / sum)
 }
 
-fn softmax_mut(values: &mut [f32]) {
+fn softmax_mut(values: &mut [FPType]) {
     let max = *values
         .iter()
         .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
@@ -415,45 +415,44 @@ fn softmax_mut(values: &mut [f32]) {
         *value = (*value - max).exp();
     }
 
-    let sum: f32 = values.iter().copied().sum(); //.reduce(|a, b| a + b).unwrap();
-
+    let sum: FPType = values.iter().copied().sum(); //.reduce(|a, b| a + b).unwrap();
     for value in values.iter_mut() {
-        *value = *value / sum; // .max(f32::EPSILON)
+        *value = *value / sum; // .max(PFType::EPSILON)
     }
 }
 
-fn sigmoid(input: f32) -> f32 {
+fn sigmoid(input: FPType) -> FPType {
     1.0 / (1.0 + (-input).exp())
 }
 
-fn sigmoid_all(input: &mut [f32]) {
+fn sigmoid_all(input: &mut [FPType]) {
     for i in input {
         *i = sigmoid(*i);
     }
 }
 
 // 0 to 1
-fn sinusoidal_estimator(input: f32) -> f32 {
-    0.5 + 0.5 * (input * std::f32::consts::FRAC_PI_2).sin()
+fn sinusoidal_estimator(input: FPType) -> FPType {
+    0.5 + 0.5 * (input * std::f32::consts::FRAC_PI_2 as FPType).sin()
 }
 
-/*fn sigmoid_like(input: f32) -> f32 {
+/*fn sigmoid_like(input: PFType) -> PFType {
     1.0 / (1.0 + (input).abs())
 }*/
 
-fn greater(a: f32, b: f32) -> f32 {
-    let temperature: f32 = 4.0;
+fn greater(a: FPType, b: FPType) -> FPType {
+    let temperature: FPType = 4.0;
     sigmoid(temperature * (a - b))
 }
 
-fn equal(a: f32, b: f32) -> f32 {
-    let tolerance = 1.0f32;
+fn equal(a: FPType, b: FPType) -> FPType {
+    let tolerance = 1.0 as FPType;
     (-(a - b).powi(2) / (2.0 * tolerance.powi(2))).exp()
 }
 
 // For next functions input must be between 0 and 1 for each float
 
-fn and<const N: usize>(a: &mut [f32; N], b: [f32; N]) {
+fn and<const N: usize>(a: &mut [FPType; N], b: [FPType; N]) {
     for i in 0..N {
         a[i] = a[i] * b[i];
         /*if !a[i].is_finite() {
@@ -462,19 +461,19 @@ fn and<const N: usize>(a: &mut [f32; N], b: [f32; N]) {
     }
 }
 
-fn or<const N: usize>(a: &mut [f32; N], b: [f32; N]) {
+fn or<const N: usize>(a: &mut [FPType; N], b: [FPType; N]) {
     for i in 0..N {
         a[i] = a[i] + b[i] - a[i] * b[i];
     }
 }
 
-fn xor<const N: usize>(a: &mut [f32; N], b: [f32; N]) {
+fn xor<const N: usize>(a: &mut [FPType; N], b: [FPType; N]) {
     for i in 0..N {
         a[i] = a[i] + b[i] - 2.0 * a[i] * b[i];
     }
 }
 
-fn plus<const N: usize>(a: [f32; N], b: [f32; N]) -> [f32; N] {
+fn plus<const N: usize>(a: [FPType; N], b: [FPType; N]) -> [FPType; N] {
     let mut carry = 0.0;
     let mut output = [0.0; N];
 
@@ -497,7 +496,7 @@ fn plus<const N: usize>(a: [f32; N], b: [f32; N]) -> [f32; N] {
 }
 
 /*
-fn to_float<const N: usize>(a: [f32; N]) -> f64 {
+fn to_float<const N: usize>(a: [PFType; N]) -> f64 {
     let mut output = 0.0;
 
     for i in 0..N {
@@ -507,18 +506,18 @@ fn to_float<const N: usize>(a: [f32; N]) -> f64 {
     output
 }
 
-fn from_float<const N: usize>(mut a: f64) -> [f32; N] {
-    let mut output = [0.0f32; N];
+fn from_float<const N: usize>(mut a: f64) -> [PFType; N] {
+    let mut output = [0.0PFType; N];
 
     for i in 0..N {
-        output[i] = (a % 2.0) as f32;
+        output[i] = (a % 2.0) as PFType;
         a = (a - output[i] as f64) / 2.0;
     }
 
     output
 }
 
-fn mul<const N: usize>(a: [f32; N], b: [f32; N]) -> [f32; N] {
+fn mul<const N: usize>(a: [PFType; N], b: [PFType; N]) -> [PFType; N] {
     let a = to_float(a);
     let b = to_float(b);
 
